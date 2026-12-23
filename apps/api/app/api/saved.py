@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import Text, cast, func, select
 from sqlalchemy.orm import Session
 
@@ -12,6 +12,7 @@ from app.core.sql_utils import json_array_contains
 from app.models import Conversation, Document, Message, SavedNote, User, utcnow
 from app.schemas import SavedNoteCreate, SavedNoteUpdate
 from app.serializers import saved_out
+from app.services.export import note_to_anki_csv, note_to_markdown, note_to_pdf
 from app.services.rag import derive_title
 
 router = APIRouter(prefix="/saved", tags=["saved"])
@@ -46,6 +47,7 @@ def list_saved(
     search: str | None = Query(default=None, max_length=200),
     tag: str | None = Query(default=None, max_length=64),
     document_id: str | None = Query(default=None),
+    folder: str | None = Query(default=None, max_length=120),
     limit: int = Query(default=60, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
@@ -73,6 +75,8 @@ def list_saved(
         stmt = stmt.where(json_array_contains(SavedNote.tags, tag.strip(), dialect_name=dialect))
     if document_id:
         stmt = stmt.where(cast(SavedNote.citations_json, Text).ilike(f'%"{document_id}"%'))
+    if folder and folder.strip():
+        stmt = stmt.where(SavedNote.folder == folder.strip())
 
     total = int(db.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
     notes = list(
@@ -118,6 +122,7 @@ def create_saved(
                 "section": c.section_title,
                 "snippet": c.snippet,
                 "score": c.score,
+                "bbox_json": c.bbox_json,
             }
             for c in message.citations
         ]
@@ -129,6 +134,7 @@ def create_saved(
             content=content,
             citations_json=citations,
             tags=_note_tags(payload.tags),
+            folder=(payload.folder or "").strip() or None,
         )
     else:
         content = (payload.content or "").strip()
@@ -143,6 +149,7 @@ def create_saved(
             content=content,
             citations_json=payload.citations or [],
             tags=_note_tags(payload.tags),
+            folder=(payload.folder or "").strip() or None,
         )
     db.add(note)
     db.commit()
@@ -164,6 +171,15 @@ def update_saved(
         note.title = title[:240] or "Saved answer"
     if "tags" in fields and payload.tags is not None:
         note.tags = _note_tags(payload.tags)
+    if "content" in fields and payload.content is not None:
+        content = payload.content.strip()
+        if not content:
+            raise HTTPException(status_code=422, detail="Note content cannot be empty.")
+        note.content = content
+    if "citations" in fields and payload.citations is not None:
+        note.citations_json = payload.citations
+    if "folder" in fields:
+        note.folder = (payload.folder or "").strip()[:120] or None
     note.updated_at = utcnow()
     db.commit()
     db.refresh(note)
@@ -178,3 +194,19 @@ def delete_saved(
     db.delete(note)
     db.commit()
     return {"ok": True}
+
+
+@router.get("/{note_id}/export")
+def export_saved_note(
+    note_id: str,
+    format: str = Query(default="md", pattern="^(md|pdf|anki)$"),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> Response:
+    note = _get_note(db, user.id, note_id)
+    safe = "".join(ch if ch.isalnum() or ch in "-_ " else "" for ch in (note.title or "note")).strip().replace(" ", "-").lower()[:48] or "note"
+    if format == "pdf":
+        return Response(content=note_to_pdf(note), media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{safe}.pdf"'})
+    if format == "anki":
+        return Response(content=note_to_anki_csv(note), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{safe}-anki.csv"'})
+    return Response(content=note_to_markdown(note), media_type="text/markdown; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{safe}.md"'})

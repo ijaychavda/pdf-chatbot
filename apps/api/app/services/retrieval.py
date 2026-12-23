@@ -31,6 +31,8 @@ class RetrievedChunk:
     coverage: float = 0.0
     dense_rank: int | None = None
     keyword_rank: int | None = None
+    bbox_json: dict | None = None
+    rerank_score: float | None = None
 
     def as_source(self, num: int) -> dict:
         return {
@@ -43,6 +45,7 @@ class RetrievedChunk:
             "section": self.section_title,
             "snippet": self.snippet,
             "score": round(self.score, 5),
+            "bbox_json": self.bbox_json,
         }
 
 
@@ -281,6 +284,7 @@ def retrieve(
             DocumentChunk.content,
             DocumentChunk.embedding,
             DocumentChunk.embedding_model,
+            DocumentChunk.bbox_json,
             Document.original_name,
             Document.title,
         )
@@ -314,6 +318,7 @@ def retrieve(
             page_number=row.page_number,
             section_title=row.section_title,
             content=row.content,
+            bbox_json=row.bbox_json,
         )
         chunk.coverage = (
             len(content_q_terms & content_terms(row.content)) / max(1, len(content_q_terms))
@@ -366,6 +371,10 @@ def retrieve(
         top_n=top_n,
         max_per_doc=settings.max_chunks_per_doc,
     )
+    if getattr(settings, "reranker_enabled", False) and fused:
+        from app.services.reranker import rerank_chunks
+
+        fused = rerank_chunks(query, fused, top_n=top_n)
     for chunk in fused:
         chunk.snippet = best_snippet(chunk.content, query)
 
@@ -403,3 +412,46 @@ def retrieve(
         best_coverage=best_coverage,
         terms=terms,
     )
+
+
+def retrieve_diagnostics(
+    db: Session,
+    *,
+    user_id: str,
+    query: str,
+    document_ids: list[str],
+    top_n: int | None = None,
+) -> dict:
+    """Detailed retrieval explanation used by the admin RAG playground."""
+    result = retrieve(db, user_id=user_id, query=query, document_ids=document_ids, top_n=top_n)
+    return {
+        "query": query,
+        "sufficient_evidence": result.sufficient_evidence,
+        "refusal": not result.sufficient_evidence,
+        "best_dense": round(result.best_dense, 5),
+        "best_keyword": round(result.best_keyword, 5),
+        "best_coverage": round(result.best_coverage, 5),
+        "keyword_hit": result.keyword_hit,
+        "terms": result.terms,
+        "union_match": result.sufficient_evidence,
+        "results": [
+            {
+                "chunk_id": c.chunk_id,
+                "document_id": c.document_id,
+                "document_name": c.document_name,
+                "page": c.page_number,
+                "section": c.section_title,
+                "snippet": c.snippet or truncate(c.content, 320),
+                "dense_score": round(c.dense_score, 5),
+                "dense_rank": c.dense_rank,
+                "keyword_score": round(c.keyword_score, 5),
+                "keyword_rank": c.keyword_rank,
+                "rrf_score": round(c.rrf_score, 5),
+                "coverage": round(c.coverage, 4),
+                "score": round(c.score, 5),
+                "rerank_score": c.rerank_score,
+                "bbox_json": c.bbox_json,
+            }
+            for c in result.chunks
+        ],
+    }

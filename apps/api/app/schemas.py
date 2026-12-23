@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
@@ -26,6 +27,7 @@ class RegisterRequest(BaseModel):
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
     remember: bool = True
+    invite_token: str | None = Field(default=None, max_length=200)
 
     _validate_pw = field_validator("password")(_validate_password)
 
@@ -42,6 +44,12 @@ class LoginRequest(BaseModel):
     email: EmailStr
     password: str = Field(min_length=1, max_length=128)
     remember: bool = True
+    mfa_code: str | None = Field(default=None, max_length=12)
+    recovery_code: str | None = Field(default=None, max_length=64)
+
+
+class VerifyEmailRequest(BaseModel):
+    token: str = Field(min_length=10, max_length=200)
 
 
 class ForgotPasswordRequest(BaseModel):
@@ -102,6 +110,9 @@ class CollectionCreate(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     color: str = Field(default="#007AFF", pattern=r"^#[0-9A-Fa-f]{6}$")
     icon: str = Field(default="folder", max_length=32)
+    parent_id: str | None = None
+    is_smart: bool = False
+    smart_rules_json: dict[str, Any] | None = None
 
     @field_validator("name")
     @classmethod
@@ -113,6 +124,9 @@ class CollectionUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=80)
     color: str | None = Field(default=None, pattern=r"^#[0-9A-Fa-f]{6}$")
     icon: str | None = Field(default=None, max_length=32)
+    parent_id: str | None = None
+    is_smart: bool | None = None
+    smart_rules_json: dict[str, Any] | None = None
 
     @field_validator("name")
     @classmethod
@@ -177,11 +191,15 @@ class SavedNoteCreate(BaseModel):
     content: str | None = Field(default=None, max_length=40000)
     tags: list[str] = Field(default_factory=list, max_length=12)
     citations: list[dict[str, Any]] = Field(default_factory=list)
+    folder: str | None = Field(default=None, max_length=120)
 
 
 class SavedNoteUpdate(BaseModel):
     title: str | None = Field(default=None, max_length=240)
     tags: list[str] | None = Field(default=None, max_length=12)
+    content: str | None = Field(default=None, max_length=40000)
+    citations: list[dict[str, Any]] | None = None
+    folder: str | None = Field(default=None, max_length=120)
 
 
 # ---------------------------------------------------------------- Export
@@ -365,6 +383,8 @@ class QuizAttemptOut(BaseModel):
     started_at: str | None = None
     completed_at: str | None = None
     created_at: str | None = None
+    deadline_at: str | None = None
+    saved_answers: dict[str, Any] = Field(default_factory=dict)
     result: QuizResult | None = None
 
 
@@ -393,3 +413,27 @@ class QuizStats(BaseModel):
     best_score: float = 0.0
     questions_answered: int = 0
     correct_answers: int = 0
+
+
+# ---------------------------------------------------------------- Bulk / import
+
+
+class DocumentBulkRequest(BaseModel):
+    action: Literal["move", "tag", "reindex", "delete"]
+    document_ids: list[str] = Field(min_length=1, max_length=200)
+    collection_id: str | None = None
+    tags: list[str] | None = Field(default=None, max_length=20)
+
+
+class DocumentZipRequest(BaseModel):
+    document_ids: list[str] = Field(min_length=1, max_length=100)
+
+
+class ImportUrlRequest(BaseModel):
+    url: str = Field(min_length=8, max_length=2000)
+    collection_id: str | None = None
+
+
+class QuizProgressRequest(BaseModel):
+    answers: dict[str, Any] = Field(default_factory=dict)
+    deadline_at: datetime | None = None

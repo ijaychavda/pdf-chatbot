@@ -22,6 +22,7 @@ from app.models import (
     utcnow,
 )
 from app.schemas import Preferences
+from app.services.limits import increment_usage
 from app.services.llm import LLMError, get_llm
 from app.services.retrieval import RetrievedChunk, retrieve
 from app.services.text import (
@@ -116,8 +117,8 @@ def _load_history(db: Session, conversation_id: str, exclude_ids: list[str], lim
     return list(reversed(rows))
 
 
-def condense_query(current: str, history: list[Message]) -> str:
-    """Heuristic history condensation for follow-up questions (no extra LLM latency)."""
+def condense_query(current: str, history: list[Message], llm: Any = None) -> str:
+    """History condensation for follow-up questions (LLM rewrite when configured)."""
     prev_user = next((m for m in reversed(history) if m.role == "user"), None)
     if prev_user is None:
         return current
@@ -126,6 +127,30 @@ def condense_query(current: str, history: list[Message]) -> str:
     if not needs_context:
         return current
     previous = " ".join(prev_user.content.split())[:600]
+    if llm is not None:
+        try:
+            rewritten = llm.complete(
+                [
+                    {
+                        "role": "system",
+                        "content": (
+                            "Rewrite the follow-up question into one standalone search query using the prior "
+                            "question for context. Return only the rewritten question."
+                        ),
+                    },
+                    {
+                        "role": "user",
+                        "content": f"Prior question: {previous}\nFollow-up: {current.strip()}",
+                    },
+                ],
+                temperature=0.0,
+                max_tokens=80,
+            )
+            cleaned = " ".join((rewritten or "").split()).strip()
+            if cleaned and len(cleaned) <= 400:
+                return cleaned
+        except LLMError:
+            pass
     return f"{previous} {current.strip()}".strip()
 
 
@@ -676,6 +701,7 @@ def _persist_assistant(
     output_tokens: int,
     latency_ms: int,
     valid_citation_nums: set[int] | None = None,
+    grounding: dict[str, Any] | None = None,
 ) -> Message:
     assistant = Message(
         conversation_id=conversation.id,
@@ -688,6 +714,7 @@ def _persist_assistant(
         latency_ms=latency_ms,
         low_confidence=low_confidence,
         suggested_followups=followups,
+        grounding_json=grounding,
     )
     db.add(assistant)
     db.flush()
@@ -709,6 +736,7 @@ def _persist_assistant(
                     snippet=src.snippet or truncate(src.content, 280),
                     citation_num=num,
                     score=src.score,
+                    bbox_json=src.bbox_json,
                 )
             )
     conversation.last_msg_at = utcnow()
@@ -716,6 +744,23 @@ def _persist_assistant(
     db.commit()
     db.refresh(assistant)
     return assistant
+
+
+def _grounding_payload(result: Any, *, low_confidence: bool, source_count: int = 0) -> dict[str, Any]:
+    best_dense = float(getattr(result, "best_dense", 0.0) or 0.0)
+    best_keyword = float(getattr(result, "best_keyword", 0.0) or 0.0)
+    coverage = float(getattr(result, "best_coverage", 0.0) or 0.0)
+    confidence = 0.0 if low_confidence else min(1.0, max(coverage, best_dense if best_dense > 0.15 else 0.0) * 0.75 + (0.25 if getattr(result, "sufficient_evidence", False) else 0.0))
+    return {
+        "dense_score": round(best_dense, 4),
+        "keyword_score": round(best_keyword, 4),
+        "coverage": round(coverage, 4),
+        "keyword_hit": bool(getattr(result, "keyword_hit", False)),
+        "sufficient_evidence": bool(getattr(result, "sufficient_evidence", False)),
+        "evidence_confidence": round(confidence, 3),
+        "sources_considered": source_count or len(getattr(result, "chunks", []) or []),
+        "refusal": bool(low_confidence),
+    }
 
 
 # ------------------------------------------------------------------ streaming orchestration
@@ -795,13 +840,13 @@ def stream_rag_response(
             db.commit()
 
         history = _load_history(db, conversation.id, exclude_ids)
-        search_query = condense_query(question, history)
+        llm = get_llm() if settings.llm_enabled else None
+        search_query = condense_query(question, history, llm=llm if history else None)
         scope_doc_ids = [doc.id for doc in docs]
         citation_count = int(prefs.get("citation_count", 6))
         citation_count = max(3, min(10, citation_count))
         result = retrieve(db, user_id=user_id, query=search_query, document_ids=scope_doc_ids, top_n=citation_count)
         strict = bool(prefs.get("strict_grounding", True))
-        llm = get_llm() if settings.llm_enabled else None
         general_mode = (not result.sufficient_evidence) and (llm is not None) and (not strict)
 
         if not result.sufficient_evidence and not general_mode:
@@ -816,6 +861,7 @@ def stream_rag_response(
                 db.delete(previous_assistant)
                 db.flush()
             latency_ms = int((time.perf_counter() - started) * 1000)
+            grounding = _grounding_payload(result, low_confidence=True)
             assistant = _persist_assistant(
                 db,
                 conversation=conversation,
@@ -829,7 +875,10 @@ def stream_rag_response(
                 prompt_tokens=0,
                 output_tokens=count_tokens(emitted),
                 latency_ms=latency_ms,
+                grounding=grounding,
             )
+            increment_usage(db, user_id, messages=1, output_tokens=count_tokens(emitted), latency_ms=latency_ms)
+            db.commit()
             yield _sse(
                 "done",
                 {
@@ -840,6 +889,7 @@ def stream_rag_response(
                     "usage": {"prompt_tokens": 0, "output_tokens": count_tokens(emitted)},
                     "model_name": "grounded-refusal",
                     "low_confidence": True,
+                    "grounding": grounding,
                 },
             )
             return
@@ -939,6 +989,7 @@ def stream_rag_response(
             db.flush()
         output_tokens = count_tokens(final_content)
         latency_ms = int((time.perf_counter() - started) * 1000)
+        grounding = _grounding_payload(result, low_confidence=low_confidence, source_count=len(sources))
         assistant = _persist_assistant(
             db,
             conversation=conversation,
@@ -952,7 +1003,33 @@ def stream_rag_response(
             prompt_tokens=prompt_tokens,
             output_tokens=output_tokens,
             latency_ms=latency_ms,
+            grounding=grounding,
         )
+        increment_usage(
+            db,
+            user_id,
+            messages=1,
+            prompt_tokens=prompt_tokens,
+            output_tokens=output_tokens,
+            latency_ms=latency_ms,
+        )
+        if llm is not None and not history and conversation.title and not conversation.title.startswith("New"):
+            # First exchange: optionally improve the auto title with the provider.
+            try:
+                candidate = llm.complete(
+                    [
+                        {"role": "system", "content": "Return a concise 4-7 word conversation title. No quotes or punctuation at the end."},
+                        {"role": "user", "content": f"Question: {question}\nAnswer summary: {(final_content or '')[:400]}"},
+                    ],
+                    temperature=0.2,
+                    max_tokens=24,
+                )
+                title_clean = " ".join((candidate or "").split()).strip("\"' .")[:80]
+                if 2 <= len(title_clean) <= 80:
+                    conversation.title = title_clean
+            except LLMError:
+                pass
+        db.commit()
         yield _sse(
             "done",
             {
@@ -963,6 +1040,7 @@ def stream_rag_response(
                 "usage": {"prompt_tokens": prompt_tokens, "output_tokens": output_tokens},
                 "model_name": model_name,
                 "low_confidence": low_confidence,
+                "grounding": grounding,
             },
         )
     except GeneratorExit:  # client disconnected

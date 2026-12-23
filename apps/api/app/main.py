@@ -11,17 +11,29 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.api import (
+    admin_ai,
+    admin_content,
+    admin_jobs,
+    admin_plans,
+    admin_platform,
     admin_system,
     admin_users,
     auth,
     collections,
+    compare,
     conversations,
     dashboard,
+    developer,
     documents,
+    flashcards,
     me,
+    mfa,
     public_config,
     saved,
     quiz,
+    search,
+    shares,
+    workspaces,
 )
 from app.core.config import get_settings
 from app.core.db import engine, init_db
@@ -47,6 +59,14 @@ async def lifespan(app: FastAPI):
     settings = get_settings()
     configure_logging(settings.log_level)
     init_db()
+    try:
+        from app.core.db import SessionLocal
+        from app.services.runtime_config import apply_runtime_overrides
+
+        with SessionLocal() as _cfg_db:
+            apply_runtime_overrides(_cfg_db)
+    except Exception:
+        logger.exception("Could not apply runtime configuration overrides")
     try:
         ok, info = get_storage().health()
         if not ok:
@@ -186,7 +206,19 @@ def create_app() -> FastAPI:
     app.include_router(quiz.router, prefix=prefix)
     app.include_router(admin_users.router, prefix=prefix)
     app.include_router(admin_system.router, prefix=prefix)
+    app.include_router(admin_content.router, prefix=prefix)
+    app.include_router(admin_jobs.router, prefix=prefix)
+    app.include_router(admin_ai.router, prefix=prefix)
+    app.include_router(admin_plans.router, prefix=prefix)
+    app.include_router(admin_platform.router, prefix=prefix)
     app.include_router(public_config.router, prefix=prefix)
+    app.include_router(compare.router, prefix=prefix)
+    app.include_router(search.router, prefix=prefix)
+    app.include_router(flashcards.router, prefix=prefix)
+    app.include_router(shares.router, prefix=prefix)
+    app.include_router(workspaces.router, prefix=prefix)
+    app.include_router(developer.router, prefix=prefix)
+    app.include_router(mfa.router, prefix=prefix)
     return app
 
 

@@ -242,3 +242,84 @@ def export_conversation(
         "text/markdown; charset=utf-8",
         f"{slug}.md",
     )
+
+
+def note_to_markdown(note) -> str:
+    lines = [f"# {note.title or 'Saved note'}", ""]
+    if getattr(note, "folder", None):
+        lines.extend([f"_Folder: {note.folder}_", ""])
+    lines.append((note.content or "").strip())
+    citations = note.citations_json or []
+    if citations:
+        lines.extend(["", "## Sources", ""])
+        for idx, citation in enumerate(citations, start=1):
+            name = citation.get("document_name") or citation.get("documentName") or "Document"
+            page = citation.get("page") or citation.get("page_number")
+            section = citation.get("section") or citation.get("section_title")
+            extra = f" — page {page}" if page else ""
+            sec = f" · {section}" if section else ""
+            lines.append(f"{idx}. **{name}**{extra}{sec}")
+            snippet = " ".join(str(citation.get("snippet") or "").split())
+            if snippet:
+                lines.append(f"   > {snippet}")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def note_to_pdf(note) -> bytes:
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+    from reportlab.lib.units import mm
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
+
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(buffer, pagesize=A4, leftMargin=18 * mm, rightMargin=18 * mm, topMargin=16 * mm, bottomMargin=16 * mm, title=note.title or "Saved note")
+    base = getSampleStyleSheet()
+    body = ParagraphStyle("NoteBody", parent=base["Normal"], fontSize=10.5, leading=15, spaceAfter=6)
+    story = [Paragraph(escape(note.title or "Saved note"), base["Title"])]
+    if getattr(note, "folder", None):
+        story.append(Paragraph(escape(f"Folder: {note.folder}"), body))
+    story.append(Spacer(1, 6))
+    for raw in (note.content or "").splitlines():
+        line = raw.strip()
+        if not line:
+            story.append(Spacer(1, 3))
+            continue
+        line = re.sub(r"^#{1,6}\s*", "", line)
+        line = re.sub(r"^\s*[-*•]\s+", "• ", line)
+        story.append(Paragraph(escape(_md_inline_to_plain(line)), body))
+    citations = note.citations_json or []
+    if citations:
+        story.append(Spacer(1, 8))
+        story.append(Paragraph("Sources", base["Heading2"]))
+        for idx, citation in enumerate(citations, start=1):
+            name = citation.get("document_name") or "Document"
+            page = citation.get("page") or citation.get("page_number")
+            snippet = " ".join(str(citation.get("snippet") or "").split())
+            text = f"[{idx}] <b>{escape(str(name))}</b>"
+            if page:
+                text += f" — page {escape(str(page))}"
+            if snippet:
+                text += f"<br/><i>“{escape(snippet)}”</i>"
+            story.append(Paragraph(text, body))
+    doc.build(story)
+    return buffer.getvalue()
+
+
+def note_to_anki_csv(note) -> str:
+    import csv
+
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(["Front", "Back"])
+    front = (note.title or "Saved note").strip()
+    back = _md_inline_to_plain(note.content or "").strip()
+    citations = note.citations_json or []
+    if citations:
+        sources = []
+        for citation in citations:
+            name = citation.get("document_name") or "Document"
+            page = citation.get("page") or citation.get("page_number")
+            sources.append(f"{name}{' p.' + str(page) if page else ''}")
+        back += "\n\nSources: " + "; ".join(sources)
+    writer.writerow([front, back])
+    return buffer.getvalue()

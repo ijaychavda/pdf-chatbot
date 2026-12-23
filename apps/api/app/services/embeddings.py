@@ -126,6 +126,29 @@ class ProviderEmbedder:
         return self._create([text if text.strip() else "(empty)"])[0]
 
 
+class LocalModelEmbedder:
+    """Optional local neural embedder (sentence-transformers / ONNX), e.g. bge-small-en-v1.5.
+
+    Requires the optional ``sentence-transformers`` package. get_embedder() falls back to
+    LocalHashEmbedder automatically when the dependency or model is unavailable.
+    """
+
+    def __init__(self, model_name: str, dim: int) -> None:
+        from sentence_transformers import SentenceTransformer  # type: ignore
+
+        self._model = SentenceTransformer(model_name)
+        self.model_id = f"local-model:{model_name}"
+        self.dim = int(dim)
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        vectors = self._model.encode(list(texts), normalize_embeddings=True, convert_to_numpy=True)
+        return [_fit_dim([float(v) for v in row], self.dim) for row in vectors]
+
+    def embed_query(self, text: str) -> list[float]:
+        vector = self._model.encode([text], normalize_embeddings=True, convert_to_numpy=True)[0]
+        return _fit_dim([float(v) for v in vector], self.dim)
+
+
 _embedder: Embedder | None = None
 
 
@@ -135,6 +158,13 @@ def get_embedder() -> Embedder:
         settings = get_settings()
         if settings.embedding_mode == "provider":
             _embedder = ProviderEmbedder()
+        elif getattr(settings, "embedding_backend", "hash") == "local_model" and getattr(
+            settings, "local_embedding_model", ""
+        ):
+            try:
+                _embedder = LocalModelEmbedder(settings.local_embedding_model, settings.embedding_dim)
+            except Exception:
+                _embedder = LocalHashEmbedder(settings.embedding_dim)
         else:
             _embedder = LocalHashEmbedder(settings.embedding_dim)
     return _embedder

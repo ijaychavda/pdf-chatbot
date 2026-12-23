@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hmac
 import math
 from typing import Any
 
@@ -97,14 +98,79 @@ def account_status_detail(status_value: str | None) -> str:
     return "Your account is not active. Contact support for help."
 
 
+def _maintenance_blocked(db: Session, user: User) -> bool:
+    from app.services.runtime_config import get_setting
+
+    settings = get_settings()
+    if user.role in ADMIN_ROLES:
+        return False
+    return bool(get_setting(db, "maintenance_mode", settings.maintenance_mode))
+
+
+def _api_key_user(request: Request) -> User:
+    from app.models import ApiKey
+
+    header = request.headers.get("authorization", "")
+    if not header.lower().startswith("bearer "):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Please sign in to continue.",
+            headers={"WWW-Authenticate": "Cookie"},
+        )
+    raw = header[7:].strip()
+    if not raw.startswith("pfc_"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid API key.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    parts = raw.split("_")
+    prefix = "_".join(parts[:2]) if len(parts) >= 3 else raw
+    now = utcnow()
+    db = SessionLocal()
+    try:
+        key = db.scalar(select(ApiKey).where(ApiKey.prefix == prefix))
+        if key is None or key.revoked_at is not None or (key.expires_at is not None and key.expires_at <= now):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or revoked API key.")
+        if not hmac.compare_digest(key.key_hash, hash_token(raw)):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid API key.")
+        user = db.get(User, key.user_id)
+        if user is None:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid API key.")
+        if (user.status or "active") != "active":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=account_status_detail(user.status),
+            )
+        if _maintenance_blocked(db, user):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="The service is temporarily under maintenance. Please try again shortly.",
+            )
+        key.last_used_at = now
+        user.last_active_at = now
+        db.commit()
+        request.state.api_key_id = key.id
+        request.state.api_key_scopes = list(key.scopes or [])
+        request.state.user_id = user.id
+        request.state.impersonator_id = None
+        db.expunge(user)
+        return user
+    finally:
+        db.close()
+
+
 def get_current_user(request: Request) -> User:
-    """Resolve the authenticated user from the httpOnly access cookie.
+    """Resolve the authenticated user from the httpOnly access cookie or an API key.
 
     Uses its own short-lived DB session so long-lived streaming responses never pin a request
     session open for the duration of the stream.
     """
     token = request.cookies.get(ACCESS_COOKIE)
     if not token:
+        auth_header = request.headers.get("authorization", "")
+        if auth_header.lower().startswith("bearer "):
+            return _api_key_user(request)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Please sign in to continue.",
@@ -140,6 +206,11 @@ def get_current_user(request: Request) -> User:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=account_status_detail(user.status),
+            )
+        if _maintenance_blocked(db, user):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="The service is temporarily under maintenance. Please try again shortly.",
             )
         if session.revoked_at is not None or session.expires_at <= now:
             raise HTTPException(

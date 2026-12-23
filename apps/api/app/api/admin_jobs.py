@@ -1,0 +1,330 @@
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from pydantic import BaseModel, Field
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session
+
+from app.api.deps import require_admin, require_moderator
+from app.core.db import get_db
+from app.core.security import verify_password
+from app.core.storage import LocalStorage, get_storage
+from app.models import Document, IngestionJob, User, utcnow
+from app.serializers import iso
+from app.services.audit import record_audit
+from app.services.ingestion import PROCESSING_STATUSES, ingestion_manager
+
+router = APIRouter(prefix="/admin", tags=["admin-jobs"])
+
+
+class StorageCleanupRequest(BaseModel):
+    keys: list[str] = Field(min_length=1, max_length=1000)
+    password: str = Field(min_length=1, max_length=128)
+
+
+def _job_out(job: IngestionJob, doc: Document | None, owner: User | None) -> dict[str, Any]:
+    duration_ms = None
+    if job.started_at and job.finished_at:
+        duration_ms = max(0, int((job.finished_at - job.started_at).total_seconds() * 1000))
+    return {
+        "id": job.id,
+        "document_id": job.document_id,
+        "document_title": doc.title if doc else None,
+        "document_original_name": doc.original_name if doc else None,
+        "document_status": doc.status if doc else None,
+        "owner": {"id": owner.id, "email": owner.email, "full_name": owner.full_name} if owner else None,
+        "owner_id": job.user_id,
+        "stage": job.stage,
+        "status": job.status,
+        "attempts": job.attempts,
+        "progress_pct": job.progress_pct,
+        "error_log": job.error_log,
+        "started_at": iso(job.started_at),
+        "finished_at": iso(job.finished_at),
+        "created_at": iso(job.created_at),
+        "duration_ms": duration_ms,
+    }
+
+
+@router.get("/jobs")
+def admin_list_jobs(
+    status_filter: str | None = Query(default=None, alias="status"),
+    stage: str | None = Query(default=None),
+    owner_id: str | None = Query(default=None),
+    document_id: str | None = Query(default=None),
+    search: str | None = Query(default=None, max_length=200),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_moderator),
+) -> dict[str, Any]:
+    stmt = (
+        select(IngestionJob, Document, User)
+        .outerjoin(Document, Document.id == IngestionJob.document_id)
+        .outerjoin(User, User.id == IngestionJob.user_id)
+    )
+    if status_filter and status_filter not in {"all", ""}:
+        if status_filter == "active":
+            stmt = stmt.where(IngestionJob.status.in_(("queued", "running")))
+        else:
+            stmt = stmt.where(IngestionJob.status == status_filter)
+    if stage:
+        stmt = stmt.where(IngestionJob.stage == stage)
+    if owner_id:
+        stmt = stmt.where(IngestionJob.user_id == owner_id)
+    if document_id:
+        stmt = stmt.where(IngestionJob.document_id == document_id)
+    if search and search.strip():
+        needle = f"%{search.strip()}%"
+        stmt = stmt.where(
+            or_(
+                Document.title.ilike(needle),
+                Document.original_name.ilike(needle),
+                User.email.ilike(needle),
+            )
+        )
+    total = int(db.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
+    rows = db.execute(
+        stmt.order_by(IngestionJob.created_at.desc(), IngestionJob.id.desc()).limit(limit).offset(offset)
+    ).all()
+    return {
+        "items": [_job_out(job, doc, owner) for job, doc, owner in rows],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
+
+
+@router.post("/jobs/retry-failed")
+def admin_retry_failed_jobs(
+    request: Request,
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_moderator),
+) -> dict[str, Any]:
+    docs = list(
+        db.scalars(
+            select(Document).where(Document.status == "failed", Document.requires_password.is_(False))
+        ).all()
+    )
+    storage = get_storage()
+    queued: list[str] = []
+    skipped = 0
+    for doc in docs:
+        try:
+            if not storage.exists(doc.storage_key):
+                skipped += 1
+                continue
+        except Exception:
+            skipped += 1
+            continue
+        ingestion_manager.enqueue(doc.id)
+        queued.append(doc.id)
+    record_audit(
+        db,
+        actor=actor,
+        action="job.retry_failed",
+        target_type="job",
+        target_id="bulk",
+        after={"queued": len(queued), "skipped": skipped},
+        request=request,
+    )
+    db.commit()
+    return {"ok": True, "queued": len(queued), "skipped": skipped, "document_ids": queued}
+
+
+@router.delete("/jobs/cleanup")
+def admin_cleanup_jobs(
+    request: Request,
+    older_than_days: int = Query(default=30, ge=1, le=3650),
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_admin),
+) -> dict[str, Any]:
+    cutoff = utcnow() - timedelta(days=older_than_days)
+    jobs = list(
+        db.scalars(
+            select(IngestionJob).where(
+                IngestionJob.status == "succeeded",
+                or_(IngestionJob.finished_at < cutoff, IngestionJob.created_at < cutoff),
+            )
+        ).all()
+    )
+    count = len(jobs)
+    for job in jobs:
+        db.delete(job)
+    record_audit(
+        db,
+        actor=actor,
+        action="job.cleanup",
+        target_type="job",
+        target_id="bulk",
+        after={"deleted": count, "older_than_days": older_than_days},
+        request=request,
+    )
+    db.commit()
+    return {"ok": True, "deleted": count}
+
+
+@router.post("/jobs/{job_id}/retry")
+def admin_retry_job(
+    job_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_moderator),
+) -> dict[str, Any]:
+    job = db.get(IngestionJob, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    doc = db.get(Document, job.document_id)
+    if doc is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    if doc.status in PROCESSING_STATUSES:
+        raise HTTPException(status_code=409, detail="This document is already being processed.")
+    if doc.requires_password:
+        raise HTTPException(status_code=409, detail="Password-protected documents must be unlocked first.")
+    new_job_id = ingestion_manager.enqueue(doc.id)
+    record_audit(
+        db,
+        actor=actor,
+        action="job.retry",
+        target_type="job",
+        target_id=job.id,
+        after={"new_job_id": new_job_id, "document_id": doc.id},
+        request=request,
+    )
+    db.commit()
+    return {"ok": True, "job_id": new_job_id, "document_id": doc.id}
+
+
+@router.post("/jobs/{job_id}/cancel")
+def admin_cancel_job(
+    job_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_moderator),
+) -> dict[str, Any]:
+    job = db.get(IngestionJob, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    if job.status in {"succeeded", "failed", "canceled"}:
+        raise HTTPException(status_code=409, detail=f"Job is already {job.status}.")
+    now = utcnow()
+    job.status = "canceled"
+    job.stage = "canceled"
+    job.finished_at = now
+    job.error_log = "Canceled by administrator"
+    doc = db.get(Document, job.document_id)
+    if doc is not None and doc.status in PROCESSING_STATUSES:
+        doc.status = "failed"
+        doc.stage_message = "Canceled"
+        doc.error_message = "Indexing was canceled by an administrator."
+        doc.updated_at = now
+    record_audit(
+        db,
+        actor=actor,
+        action="job.cancel",
+        target_type="job",
+        target_id=job.id,
+        after={"document_id": job.document_id},
+        request=request,
+    )
+    db.commit()
+    return {"ok": True, "job_id": job.id, "status": "canceled"}
+
+
+# --------------------------------------------------------------------------- storage hygiene
+
+
+def _scan_storage(db: Session) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    storage = get_storage()
+    doc_rows = db.execute(select(Document.id, Document.user_id, Document.title, Document.storage_key)).all()
+    referenced = {row[3] for row in doc_rows if row[3]}
+    orphan_files: list[dict[str, Any]] = []
+    if isinstance(storage, LocalStorage):
+        base = storage.base_dir
+        if base.exists():
+            for path in sorted(base.rglob("*")):
+                if not path.is_file() or path.name.endswith(".tmp"):
+                    continue
+                key = path.relative_to(base).as_posix()
+                if key not in referenced:
+                    try:
+                        size = path.stat().st_size
+                    except Exception:
+                        size = 0
+                    orphan_files.append({"key": key, "size_bytes": size})
+    missing_files: list[dict[str, Any]] = []
+    for doc_id, user_id, title, storage_key in doc_rows:
+        try:
+            exists = storage.exists(storage_key) if storage_key else False
+        except Exception:
+            exists = False
+        if not exists:
+            missing_files.append(
+                {
+                    "document_id": doc_id,
+                    "owner_id": user_id,
+                    "title": title,
+                    "storage_key": storage_key,
+                }
+            )
+    return orphan_files, missing_files
+
+
+@router.get("/storage/orphans")
+def admin_storage_orphans(
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_moderator),
+) -> dict[str, Any]:
+    orphan_files, missing_files = _scan_storage(db)
+    return {
+        "orphan_files": orphan_files,
+        "missing_files": missing_files,
+        "orphan_count": len(orphan_files),
+        "missing_count": len(missing_files),
+        "total_orphan_bytes": sum(item["size_bytes"] for item in orphan_files),
+    }
+
+
+@router.post("/storage/cleanup")
+def admin_storage_cleanup(
+    payload: StorageCleanupRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_admin),
+) -> dict[str, Any]:
+    if not verify_password(payload.password, actor.password_hash):
+        raise HTTPException(status_code=400, detail="Password confirmation failed.")
+    referenced = set(db.scalars(select(Document.storage_key)).all())
+    storage = get_storage()
+    deleted: list[str] = []
+    skipped: list[str] = []
+    for key in dict.fromkeys(payload.keys):
+        if key in referenced:
+            skipped.append(key)
+            continue
+        try:
+            exists = storage.exists(key)
+        except Exception:
+            exists = False
+        if not exists:
+            skipped.append(key)
+            continue
+        try:
+            storage.delete(key)
+            deleted.append(key)
+        except Exception:
+            skipped.append(key)
+    record_audit(
+        db,
+        actor=actor,
+        action="storage.cleanup",
+        target_type="storage",
+        target_id="orphans",
+        after={"deleted": deleted, "skipped": skipped},
+        request=request,
+    )
+    db.commit()
+    return {"ok": True, "deleted": deleted, "skipped": skipped, "deleted_count": len(deleted)}
