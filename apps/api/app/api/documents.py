@@ -165,13 +165,6 @@ def upload_documents(
                 f"“{filename}” has {page_count} pages, above the {settings.max_pages}-page limit.",
             )
             continue
-        if page_count > 1:
-            fail(
-                "PAGE_LIMIT",
-                f"“{filename}” has {page_count} pages. Please upload single-page PDFs only.",
-            )
-            continue
-
         sha = hashlib.sha256(data).hexdigest()
         existing = db.scalar(select(Document).where(Document.user_id == user.id, Document.sha256_hash == sha))
         if existing is not None:
