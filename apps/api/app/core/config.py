@@ -73,7 +73,7 @@ class Settings(BaseSettings):
     max_files_per_batch: int = 10
     default_storage_quota_mb: int = 500
     ingestion_workers: int = 2
-    ingestion_mode: str = "thread"  # thread | inline
+    ingestion_mode: str = "thread"  # thread | inline | redis (requires REDIS_URL)
     chunk_target_tokens: int = 600
     chunk_overlap_tokens: int = 100
 

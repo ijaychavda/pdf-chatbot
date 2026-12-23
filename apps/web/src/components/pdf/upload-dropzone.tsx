@@ -59,7 +59,7 @@ export function UploadDropzone({ collectionId = null, variant = "hero", classNam
     <div
       role="button"
       tabIndex={0}
-      aria-label="Upload PDF files"
+      aria-label="Upload documents"
       onClick={openPicker}
       onKeyDown={onKeyDown}
       onDragEnter={onDragEnter}
@@ -78,7 +78,7 @@ export function UploadDropzone({ collectionId = null, variant = "hero", classNam
       <input
         ref={inputRef}
         type="file"
-        accept="application/pdf,.pdf"
+        accept=".pdf,.txt,.md,.csv,.docx,.pptx,.xlsx,application/pdf,text/plain,text/markdown,text/csv,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         multiple
         className="hidden"
         onChange={(event) => handleFiles(event.target.files)}
@@ -95,15 +95,15 @@ export function UploadDropzone({ collectionId = null, variant = "hero", classNam
           </div>
           <div className="min-w-0 flex-1">
             <p className="text-[16px] font-semibold tracking-[-0.01em] text-primary">
-              {dragging ? "Drop your PDFs to upload" : "Drop multiple PDFs here, or click to upload"}
+              {dragging ? "Drop your files to upload" : "Drop PDFs, Office docs, and text files here"}
             </p>
             <p className="mt-1 text-[13px] leading-relaxed text-muted">
-              Up to 50 MB per file · multi-PDF upload supported · encrypted PDFs can be unlocked after upload
+              PDF, DOCX, PPTX, XLSX, TXT, MD, CSV · up to 50 MB each · multi-file upload supported
             </p>
           </div>
           <span className="press pointer-events-none inline-flex h-10 shrink-0 items-center gap-2 rounded-full bg-accent px-4 text-[14px] font-semibold text-on-accent shadow-[0_1px_2px_rgba(0,0,0,0.1)]">
             <FileUp className="size-4" />
-            Choose PDFs
+            Choose files
           </span>
         </div>
       ) : (
@@ -113,7 +113,7 @@ export function UploadDropzone({ collectionId = null, variant = "hero", classNam
           </div>
           <div className="min-w-0 flex-1">
             <p className="truncate text-[13.5px] font-semibold text-primary">
-              {dragging ? "Drop PDFs to upload" : "Drag & drop PDFs here to upload"}
+              {dragging ? "Drop files to upload" : "Drag & drop files here to upload"}
             </p>
             <p className="truncate text-[12px] text-muted">Multiple files · up to 50 MB each</p>
           </div>

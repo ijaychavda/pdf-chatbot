@@ -423,7 +423,7 @@ def generate_weak_areas_quiz(
     if not questions:
         raise HTTPException(status_code=422, detail="Could not build questions for your weak areas.")
     started = utcnow()
-    config = QuizConfig(question_count=min(10, len(questions)), source_scope="all_pdfs")
+    config = QuizConfig(question_count=max(5, min(10, len(questions))), source_scope="all_pdfs")
     stored_config = config.model_dump()
     stored_config["source_documents"] = sources
     stored_config["weak_areas"] = weak_topics

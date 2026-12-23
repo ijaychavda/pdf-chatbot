@@ -160,4 +160,4 @@ def global_search(
                 }
             )
 
-    return {"query": query_text, "scope": scope, "items": items[: max(limit, 20)], "total": len(items)}
+    return {"query": query_text, "scope": scope, "items": items[:limit], "total": len(items)}

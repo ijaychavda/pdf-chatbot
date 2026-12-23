@@ -85,17 +85,30 @@ export function isProcessingStatus(status: string): boolean {
   return PROCESSING.has(status);
 }
 
+const SUPPORTED_NAME_RE = /\.(pdf|txt|md|csv|docx|pptx|xlsx)$/i;
+const SUPPORTED_MIME_TYPES = new Set([
+  "application/pdf",
+  "text/plain",
+  "text/markdown",
+  "text/csv",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+]);
+
 function validateFile(file: File): { code: string; message: string } | null {
-  const isPdfName = /\.pdf$/i.test(file.name || "");
-  const isPdfType = file.type === "application/pdf";
-  if (!isPdfName && !isPdfType) {
-    return { code: "INVALID_TYPE", message: "Only PDF files are supported." };
+  const allowed = SUPPORTED_NAME_RE.test(file.name || "") || SUPPORTED_MIME_TYPES.has(file.type);
+  if (!allowed) {
+    return {
+      code: "INVALID_TYPE",
+      message: "Unsupported file type. Upload PDF, TXT, MD, CSV, DOCX, PPTX, or XLSX.",
+    };
   }
   if (file.size === 0) {
     return { code: "EMPTY_FILE", message: "This file is empty." };
   }
   if (file.size > MAX_FILE_BYTES) {
-    return { code: "FILE_TOO_LARGE", message: `PDFs must be ${formatBytes(MAX_FILE_BYTES, 0)} or smaller.` };
+    return { code: "FILE_TOO_LARGE", message: `Files must be ${formatBytes(MAX_FILE_BYTES, 0)} or smaller.` };
   }
   return null;
 }
@@ -215,7 +228,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
               });
               pushNotification({
                 tone: item.error_code === "PASSWORD_REQUIRED" ? "warning" : "error",
-                title: item.error_code === "PASSWORD_REQUIRED" ? "Password required" : "Couldn't upload PDF",
+                title: item.error_code === "PASSWORD_REQUIRED" ? "Password required" : "Couldn't upload file",
                 message: `${doc?.original_name || item.filename}: ${item.error}`,
                 filename: item.filename,
                 documentId: doc?.id,

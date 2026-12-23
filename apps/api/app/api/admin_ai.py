@@ -470,13 +470,13 @@ def _range_days(range_value: str) -> int:
 @router.get("/analytics/timeseries")
 def analytics_timeseries(
     metric: str = Query(default="messages"),
-    range: str = Query(default="7d", pattern="^(7d|30d|90d)$"),
+    range_value: str = Query(default="7d", alias="range", pattern="^(7d|30d|90d)$"),
     db: Session = Depends(get_db),
     actor: User = Depends(require_admin),
 ) -> dict[str, Any]:
     key = metric if metric in _METRIC_COLUMNS else "messages_count"
     column = _METRIC_COLUMNS[key]
-    days = _range_days(range)
+    days = _range_days(range_value)
     start = today_utc() - timedelta(days=days - 1)
     agg = func.avg(column) if key == "avg_latency_ms" else func.sum(column)
     rows = db.execute(
@@ -488,20 +488,20 @@ def analytics_timeseries(
         day = start + timedelta(days=offset)
         value = by_date.get(day, 0.0)
         points.append({"date": day.isoformat(), "value": round(value, 2) if key == "avg_latency_ms" else int(value)})
-    return {"metric": key, "range": range, "points": points}
+    return {"metric": key, "range": range_value, "points": points}
 
 
 @router.get("/analytics/top-users")
 def analytics_top_users(
     metric: str = Query(default="messages"),
-    range: str = Query(default="30d", pattern="^(7d|30d|90d)$"),
+    range_value: str = Query(default="30d", alias="range", pattern="^(7d|30d|90d)$"),
     limit: int = Query(default=10, ge=1, le=100),
     db: Session = Depends(get_db),
     actor: User = Depends(require_admin),
 ) -> dict[str, Any]:
     key = metric if metric in _METRIC_COLUMNS else "messages_count"
     column = _METRIC_COLUMNS[key]
-    days = _range_days(range)
+    days = _range_days(range_value)
     start = today_utc() - timedelta(days=days - 1)
     agg = func.avg(column) if key == "avg_latency_ms" else func.sum(column)
     value_expr = agg.label("value")
@@ -515,7 +515,7 @@ def analytics_top_users(
     ).all()
     return {
         "metric": key,
-        "range": range,
+        "range": range_value,
         "items": [
             {
                 "user": {"id": user.id, "email": user.email, "full_name": user.full_name, "role": user.role},

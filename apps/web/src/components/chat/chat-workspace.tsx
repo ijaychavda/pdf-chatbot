@@ -33,6 +33,7 @@ import {
   Quote,
   RefreshCw,
   SearchCheck,
+  Share2,
   Sparkles,
   Trash2,
   TriangleAlert,
@@ -41,6 +42,7 @@ import {
 import { api, ApiError, streamChat, triggerBlobDownload } from "@/lib/api";
 import { cn, errorMessage, pluralize } from "@/lib/format";
 import type {
+  PromptTemplate,
   Citation,
   ConversationDetail,
   DoneEvent,
@@ -170,6 +172,7 @@ export function ChatWorkspace({ conversationId }: ChatWorkspaceProps) {
   const [liveError, setLiveError] = useState<StreamErrorEvent | null>(null);
   const [finalError, setFinalError] = useState<StreamErrorEvent | null>(null);
   const [sendError, setSendError] = useState<StreamErrorEvent | null>(null);
+  const [prompts, setPrompts] = useState<PromptTemplate[]>([]);
   const [savedBusyId, setSavedBusyId] = useState<string | null>(null);
   const [expanding, setExpanding] = useState(false);
   const [exporting, setExporting] = useState<"md" | "txt" | "pdf" | null>(null);
@@ -212,6 +215,21 @@ export function ChatWorkspace({ conversationId }: ChatWorkspaceProps) {
   const lastDataVersionRef = useRef(dataVersion);
 
   const conv = detail?.conversation ?? null;
+
+  useEffect(() => {
+    let cancelled = false;
+    api.prompts
+      .list()
+      .then((res) => {
+        if (!cancelled) setPrompts(res.items);
+      })
+      .catch(() => {
+        // Slash commands are optional; chat remains fully usable if they fail to load.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   /* ------------------------------------------------------------ derived */
   const viewerDocs = useMemo<ViewerDocument[]>(() => {
@@ -457,6 +475,7 @@ export function ChatWorkspace({ conversationId }: ChatWorkspaceProps) {
               model_name: data.model_name ?? null,
               suggested_followups: data.suggested_followups || [],
               low_confidence: Boolean(data.low_confidence),
+              grounding: data.grounding ?? null,
             });
           },
         },
@@ -491,6 +510,7 @@ export function ChatWorkspace({ conversationId }: ChatWorkspaceProps) {
                       model_name: done.model_name ?? m.model_name,
                       suggested_followups: done.suggested_followups || [],
                       low_confidence: Boolean(done.low_confidence),
+                      grounding: done.grounding ?? null,
                       created_at: new Date().toISOString(),
                     }
                   : m,
@@ -561,6 +581,7 @@ export function ChatWorkspace({ conversationId }: ChatWorkspaceProps) {
       documentId: docId,
       page: citationPage(citation),
       snippet: citation.snippet || "",
+      bbox: citation.bbox_json ?? null,
       nonce: highlightSeqRef.current,
     });
     setActiveCitationNum(citationNum(citation));
@@ -1064,6 +1085,21 @@ export function ChatWorkspace({ conversationId }: ChatWorkspaceProps) {
   }
 
   /* ------------------------------------------------------------ render */
+  const handleShareChat = async () => {
+    try {
+      const res = await api.shares.create({ resource_type: "conversation", resource_id: conversationId });
+      const url = `${window.location.origin}${res.share.url || `/share/${res.share.token}`}`;
+      try {
+        await navigator.clipboard?.writeText(url);
+        toast.success("Share link copied", url);
+      } catch {
+        toast.success("Share link created", url);
+      }
+    } catch (err) {
+      toast.error("Couldn't create share link", errorMessage(err));
+    }
+  };
+
   const menuItems: MenuItemDef[] = [
     { label: "Rename chat", icon: PencilLine, onClick: () => setRenameOpen(true) },
     {
@@ -1092,9 +1128,14 @@ export function ChatWorkspace({ conversationId }: ChatWorkspaceProps) {
       onClick: () => void handleExport("pdf"),
     },
     {
+      label: "Create share link",
+      icon: Share2,
+      separatorBefore: true,
+      onClick: () => void handleShareChat(),
+    },
+    {
       label: conv.is_archived ? "Unarchive chat" : "Archive chat",
       icon: conv.is_archived ? ArchiveRestore : Archive,
-      separatorBefore: true,
       onClick: () => void handleToggleArchive(),
     },
     {
@@ -1488,7 +1529,7 @@ export function ChatWorkspace({ conversationId }: ChatWorkspaceProps) {
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept="application/pdf,.pdf"
+                    accept=".pdf,.txt,.md,.csv,.docx,.pptx,.xlsx,application/pdf,text/plain,text/markdown,text/csv,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                     multiple
                     className="hidden"
                     onChange={(event) => handleAttachFiles(event.target.files)}
@@ -1521,7 +1562,13 @@ export function ChatWorkspace({ conversationId }: ChatWorkspaceProps) {
                 <Composer
                   value={input}
                   onChange={setInput}
-                  onSubmit={() => void runStreamRef.current({ mode: "send", content: input })}
+                  prompts={prompts}
+                  onSubmit={() => {
+                    const match = input.trim().match(/^\/([a-z0-9_-]+)(?:\s+([\s\S]*))?$/i);
+                    const prompt = match ? prompts.find((item) => item.slug.toLowerCase() === match[1].toLowerCase()) : undefined;
+                    const content = prompt ? `${prompt.body}${match?.[2] ? `\n\n${match[2]}` : ""}` : input;
+                    void runStreamRef.current({ mode: "send", content });
+                  }}
                   onStop={handleStop}
                   streaming={streaming}
                   disabled={!hasReadyDocs}

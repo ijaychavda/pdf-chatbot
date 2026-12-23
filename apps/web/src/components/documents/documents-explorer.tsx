@@ -927,9 +927,16 @@ export function DocumentsExplorer({
             </button>
             <button
               type="button"
-              onClick={() => router.push(`/chat?docs=${selectedIds.map(encodeURIComponent).join(",")}&mode=compare`)}
-              disabled={selectedIds.length < 2 || selectedDocs.filter((doc) => doc.status === "ready").length < 2}
-              title={selectedIds.length < 2 ? "Select at least two PDFs to compare" : "Compare selected PDFs"}
+              onClick={() =>
+                router.push(
+                  `/compare?docs=${selectedDocs
+                    .filter((doc) => doc.status === "ready")
+                    .map((doc) => encodeURIComponent(doc.id))
+                    .join(",")}`,
+                )
+              }
+              disabled={selectedDocs.filter((doc) => doc.status === "ready").length < 2}
+              title={selectedDocs.filter((doc) => doc.status === "ready").length < 2 ? "Select at least two ready PDFs to compare" : "Open comparison matrix"}
               className="press inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-fill px-3 text-[13px] font-semibold text-primary transition-colors hover:bg-fill-strong disabled:opacity-40"
             >
               <GitCompareArrows className="size-4" />

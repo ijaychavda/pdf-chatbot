@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 from sqlalchemy import delete, select
@@ -51,10 +52,54 @@ def _embedding_text(title: str, section: str | None, page: int, content: str) ->
     return f"[Document: {title} | Section: {section or 'General'} | Page: {page}]\n{content}"
 
 
+REDIS_QUEUE_KEY = "pdfchat:ingestion:queue"
+
+
 class IngestionManager:
     def __init__(self) -> None:
         self._executor: ThreadPoolExecutor | None = None
         self._lock = threading.Lock()
+        self._redis_thread: threading.Thread | None = None
+        self._redis_stop = threading.Event()
+        self._redis_warned = False
+
+    def _redis_client(self):
+        settings = get_settings()
+        if not settings.redis_url:
+            return None
+        try:
+            import redis  # type: ignore[import-not-found]
+
+            return redis.Redis.from_url(settings.redis_url, socket_connect_timeout=1.0, socket_timeout=5.0, decode_responses=True)
+        except Exception as exc:  # pragma: no cover - optional dependency
+            if not self._redis_warned:
+                logger.warning("Redis ingestion queue unavailable; falling back to thread pool: %s", exc)
+                self._redis_warned = True
+            return None
+
+    def _ensure_redis_worker(self, client) -> None:
+        with self._lock:
+            if self._redis_thread is not None and self._redis_thread.is_alive():
+                return
+            self._redis_stop.clear()
+
+            def worker() -> None:
+                while not self._redis_stop.is_set():
+                    try:
+                        item = client.blpop([REDIS_QUEUE_KEY], timeout=2)
+                    except Exception:
+                        time.sleep(1)
+                        continue
+                    if not item:
+                        continue
+                    job_id = str(item[1])
+                    try:
+                        self._run_job(job_id, None)
+                    except Exception:
+                        logger.exception("Redis ingestion worker failed for job %s", job_id)
+
+            self._redis_thread = threading.Thread(target=worker, name="pdf-ingest-redis", daemon=True)
+            self._redis_thread.start()
 
     def _get_executor(self) -> ThreadPoolExecutor:
         with self._lock:
@@ -104,6 +149,20 @@ class IngestionManager:
 
         if sync or settings.ingestion_mode.lower() == "inline":
             self._run_job(job_id, password)
+        elif settings.ingestion_mode.lower() == "redis" and password is None:
+            client = self._redis_client()
+            queued = False
+            if client is not None:
+                try:
+                    client.rpush(REDIS_QUEUE_KEY, job_id)
+                    self._ensure_redis_worker(client)
+                    queued = True
+                except Exception as exc:  # pragma: no cover - optional Redis
+                    logger.warning("Could not enqueue ingestion job in Redis; using thread pool: %s", exc)
+            if not queued:
+                future = self._get_executor().submit(self._run_job, job_id, password)
+                if wait:
+                    future.result()
         else:
             future = self._get_executor().submit(self._run_job, job_id, password)
             if wait:
@@ -124,10 +183,12 @@ class IngestionManager:
         return count
 
     def shutdown(self) -> None:
+        self._redis_stop.set()
         with self._lock:
             if self._executor is not None:
                 self._executor.shutdown(wait=False, cancel_futures=True)
                 self._executor = None
+            self._redis_thread = None
 
     def _run_job(self, job_id: str, password: str | None) -> None:
         with session_scope() as db:

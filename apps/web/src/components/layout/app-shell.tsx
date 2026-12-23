@@ -5,10 +5,15 @@ import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
   Bookmark,
+  Brain,
+  Building2,
+  GitCompareArrows,
   GraduationCap,
   HardDrive,
   History,
   House,
+  KeyRound,
+  Layers,
   LayoutDashboard,
   Library,
   LogOut,
@@ -16,6 +21,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
+  Search as SearchIcon,
   Settings as SettingsIcon,
   ShieldCheck,
 } from "lucide-react";
@@ -40,8 +46,14 @@ const NAV_ITEMS = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { href: "/library", label: "Library", icon: Library },
   { href: "/quiz", label: "Quiz", icon: GraduationCap },
+  { href: "/flashcards", label: "Flashcards", icon: Layers },
+  { href: "/study", label: "Study hub", icon: Brain },
+  { href: "/compare", label: "Compare", icon: GitCompareArrows },
+  { href: "/search", label: "Search", icon: SearchIcon },
   { href: "/history", label: "History", icon: History },
   { href: "/saved", label: "Saved", icon: Bookmark },
+  { href: "/workspaces", label: "Workspaces", icon: Building2 },
+  { href: "/developer", label: "Developer", icon: KeyRound },
 ] as const;
 
 const MOBILE_TABS = [

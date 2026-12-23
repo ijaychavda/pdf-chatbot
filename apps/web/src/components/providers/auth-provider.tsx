@@ -19,8 +19,18 @@ interface AuthContextValue {
   user: User | null;
   loading: boolean;
   impersonating: ImpersonationInfo | null;
-  login: (email: string, password: string, remember: boolean) => Promise<User>;
-  register: (fullName: string, email: string, password: string) => Promise<User>;
+  login: (
+    email: string,
+    password: string,
+    remember: boolean,
+    options?: { mfa_code?: string; recovery_code?: string },
+  ) => Promise<User>;
+  register: (
+    fullName: string,
+    email: string,
+    password: string,
+    options?: { invite_token?: string },
+  ) => Promise<User>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
   setUser: (user: User | null) => void;
@@ -86,8 +96,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [setUser]);
 
   const login = useCallback(
-    async (email: string, password: string, remember: boolean) => {
-      const data = await api.auth.login({ email: email.trim(), password, remember });
+    async (
+      email: string,
+      password: string,
+      remember: boolean,
+      options?: { mfa_code?: string; recovery_code?: string },
+    ) => {
+      const data = await api.auth.login({
+        email: email.trim(),
+        password,
+        remember,
+        mfa_code: options?.mfa_code,
+        recovery_code: options?.recovery_code,
+      });
       setUser(data.user);
       setImpersonating(null);
       return normalizeUser(data.user);
@@ -96,8 +117,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const register = useCallback(
-    async (fullName: string, email: string, password: string) => {
-      const data = await api.auth.register({ full_name: fullName.trim(), email: email.trim(), password, remember: true });
+    async (fullName: string, email: string, password: string, options?: { invite_token?: string }) => {
+      const data = await api.auth.register({
+        full_name: fullName.trim(),
+        email: email.trim(),
+        password,
+        remember: true,
+        invite_token: options?.invite_token,
+      });
       setUser(data.user);
       setImpersonating(null);
       return normalizeUser(data.user);

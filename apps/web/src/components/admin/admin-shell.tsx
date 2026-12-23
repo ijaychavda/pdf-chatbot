@@ -5,11 +5,17 @@ import { usePathname } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 import {
   ArrowLeft,
+  Building2,
+  FileText,
   LayoutDashboard,
+  ListChecks,
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
+  Server,
   ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
   Users,
   X,
 } from "lucide-react";
@@ -24,6 +30,12 @@ const COLLAPSE_KEY = "pdfchat:admin-sidebar-collapsed";
 const ADMIN_NAV = [
   { href: "/admin", label: "Overview", icon: LayoutDashboard, exact: true },
   { href: "/admin/users", label: "Users", icon: Users, exact: false },
+  { href: "/admin/content", label: "Content", icon: FileText, exact: false },
+  { href: "/admin/jobs", label: "Jobs & Storage", icon: ListChecks, exact: false },
+  { href: "/admin/ai", label: "AI & RAG", icon: Sparkles, exact: false },
+  { href: "/admin/plans", label: "Plans & Flags", icon: SlidersHorizontal, exact: false },
+  { href: "/admin/platform", label: "Platform", icon: Building2, exact: false },
+  { href: "/admin/system", label: "System", icon: Server, exact: false },
   { href: "/admin/security", label: "Security", icon: ShieldCheck, exact: false },
 ] as const;
 

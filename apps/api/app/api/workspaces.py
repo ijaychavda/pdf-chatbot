@@ -55,16 +55,6 @@ class InviteAccept(BaseModel):
     token: str = Field(min_length=8, max_length=200)
 
 
-def _slugify(name: str) -> str:
-    slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:64] or "workspace"
-    candidate = slug
-    while True:
-        exists = select(Workspace.id).where(Workspace.slug == candidate)
-        yield_slug = candidate
-        break
-    return yield_slug
-
-
 def _unique_slug(db: Session, name: str) -> str:
     base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:64] or "workspace"
     candidate = base

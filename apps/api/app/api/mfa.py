@@ -34,11 +34,6 @@ class MfaDisableRequest(BaseModel):
     recovery_code: str | None = Field(default=None, max_length=64)
 
 
-def _enforced_roles() -> set[str]:
-    raw = str(get_setting.__self__ if False else "")  # placeholder to keep imports simple
-    return set()
-
-
 def enforced_mfa_roles() -> set[str]:
     settings = get_settings()
     raw = str(settings.enforce_mfa_roles or "")

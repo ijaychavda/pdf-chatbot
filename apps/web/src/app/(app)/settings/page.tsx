@@ -54,6 +54,7 @@ import { Badge, ProgressBar } from "@/components/ui/status-badge";
 import { Button } from "@/components/ui/button";
 import { SegmentedControl } from "@/components/ui/segmented";
 import { ConfirmDialog } from "@/components/ui/sheet";
+import { InlineError } from "@/components/ui/feedback";
 import { Toggle } from "@/components/ui/toggle";
 import {
   AppleGlyph,
@@ -182,6 +183,236 @@ function ThemePreview({ mode }: { mode: ThemeMode }) {
 
 function isMobileUserAgent(userAgent: string | null | undefined): boolean {
   return /mobile|iphone|ipad|android/i.test(userAgent || "");
+}
+
+/* ------------------------------------------------------------------ security cards */
+
+function TwoFactorCard() {
+  const { toast } = useToast();
+  const [status, setStatus] = useState<{ enabled: boolean; pending_setup: boolean; required: boolean; remaining_recovery_codes: number } | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [setupData, setSetupData] = useState<{ secret: string; otpauth_url: string; recovery_codes: string[] } | null>(null);
+  const [code, setCode] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [disabling, setDisabling] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      setStatus(await api.mfa.status());
+    } catch {
+      setStatus(null);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const startSetup = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      setSetupData(await api.mfa.setup());
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const enable = async () => {
+    if (!code.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.mfa.enable(code.trim());
+      toast.success("Two-factor authentication enabled", "You'll be asked for a code on future sign-ins.");
+      setSetupData(null);
+      setCode("");
+      await load();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const disable = async () => {
+    if (!password.trim()) {
+      setError("Enter your password to disable two-factor authentication.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await api.mfa.disable({ password: password.trim() });
+      toast.success("Two-factor authentication disabled");
+      setPassword("");
+      setDisabling(false);
+      await load();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <SettingsCard>
+      <div className="px-4 py-4 sm:px-5">
+        <div className="flex items-start gap-3">
+          <IconTile tone={status?.enabled ? "success" : "default"}>
+            <Smartphone />
+          </IconTile>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-[14px] font-semibold text-primary">Two-factor authentication</p>
+              {loading ? null : status?.enabled ? (
+                <Badge tone="success">Enabled</Badge>
+              ) : status?.required ? (
+                <Badge tone="warning">Required for your role</Badge>
+              ) : (
+                <Badge tone="gray">Not enabled</Badge>
+              )}
+            </div>
+            <p className="mt-0.5 text-[12.5px] leading-relaxed text-muted">
+              Protect your account with a time-based authenticator code (TOTP) and single-use recovery codes.
+            </p>
+          </div>
+        </div>
+
+        {error ? <InlineError message={error} className="mt-3" /> : null}
+
+        {!status?.enabled && setupData ? (
+          <div className="mt-4 space-y-3 rounded-[14px] bg-fill/50 p-3.5">
+            <p className="text-[12.5px] font-semibold text-primary">1. Add this secret to your authenticator app</p>
+            <code className="block break-all rounded-[10px] bg-surface px-3 py-2 text-[12.5px] font-medium text-primary">{setupData.secret}</code>
+            <p className="break-all text-[11.5px] text-faint">{setupData.otpauth_url}</p>
+            <details className="text-[12px] text-muted">
+              <summary className="cursor-pointer font-semibold text-primary">Recovery codes (save these now)</summary>
+              <div className="mt-2 grid grid-cols-2 gap-1.5 font-mono text-[12px]">
+                {setupData.recovery_codes.map((item) => (
+                  <span key={item} className="rounded-[8px] bg-surface px-2 py-1">{item}</span>
+                ))}
+              </div>
+            </details>
+            <p className="text-[12.5px] font-semibold text-primary">2. Enter the 6-digit code</p>
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <input
+                className="input-base min-w-0 flex-1"
+                value={code}
+                onChange={(event) => setCode(event.target.value.replace(/\D/g, "").slice(0, 6))}
+                placeholder="123456"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+              />
+              <Button loading={busy} onClick={() => void enable()}>Enable 2FA</Button>
+            </div>
+          </div>
+        ) : null}
+
+        {status?.enabled ? (
+          <div className="mt-4 space-y-3">
+            <p className="text-[12px] text-muted">{status.remaining_recovery_codes} recovery codes remaining.</p>
+            {disabling ? (
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <input
+                  type="password"
+                  className="input-base min-w-0 flex-1"
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  placeholder="Confirm your password"
+                  autoComplete="current-password"
+                />
+                <Button variant="danger" loading={busy} onClick={() => void disable()}>Confirm disable</Button>
+                <Button variant="secondary" onClick={() => setDisabling(false)} disabled={busy}>Cancel</Button>
+              </div>
+            ) : (
+              <Button variant="outline" size="sm" onClick={() => setDisabling(true)} disabled={loading}>Disable 2FA</Button>
+            )}
+          </div>
+        ) : !setupData ? (
+          <div className="mt-3">
+            <Button variant="tinted" size="sm" loading={busy} onClick={() => void startSetup()} disabled={loading}>
+              Set up two-factor authentication
+            </Button>
+          </div>
+        ) : null}
+      </div>
+    </SettingsCard>
+  );
+}
+
+function EmailVerificationCard() {
+  const { user, refreshUser } = useAuth();
+  const { toast } = useToast();
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [link, setLink] = useState<string | null>(null);
+
+  if (user?.email_verified) return null;
+
+  const requestVerification = async () => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const res = await api.auth.requestEmailVerification();
+      setMessage(res.message);
+      if (res.verify_url) setLink(res.verify_url);
+      await refreshUser?.();
+      toast.success("Verification requested", res.message);
+    } catch (err) {
+      toast.error("Couldn't send verification", errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <SettingsCard>
+      <div className="flex flex-col justify-between gap-3 px-4 py-4 sm:flex-row sm:items-center sm:px-5">
+        <div className="flex items-start gap-3">
+          <IconTile tone="accent"><ShieldCheck /></IconTile>
+          <div className="min-w-0">
+            <p className="text-[14px] font-semibold text-primary">Verify your email address</p>
+            <p className="mt-0.5 text-[12.5px] leading-relaxed text-muted">
+              {message || `Confirm ${user?.email} so we can send you security and account emails.`}
+            </p>
+            {link ? (
+              <a href={link} className="mt-1.5 inline-block break-all text-[12px] font-semibold text-accent hover:underline">
+                Open verification link
+              </a>
+            ) : null}
+          </div>
+        </div>
+        <Button size="sm" variant="tinted" loading={busy} onClick={() => void requestVerification()}>
+          Send verification email
+        </Button>
+      </div>
+    </SettingsCard>
+  );
+}
+
+function QuickLinksCard() {
+  return (
+    <SettingsCard>
+      <div className="grid grid-cols-1 divide-y divide-separator sm:grid-cols-2 sm:divide-x sm:divide-y-0">
+        <a href="/workspaces" className="press block px-4 py-4 transition-colors hover:bg-fill/40 sm:px-5">
+          <p className="text-[14px] font-semibold text-primary">Team workspaces</p>
+          <p className="mt-0.5 text-[12.5px] text-muted">Create workspaces, invite teammates, and manage roles.</p>
+        </a>
+        <a href="/developer" className="press block px-4 py-4 transition-colors hover:bg-fill/40 sm:px-5">
+          <p className="text-[14px] font-semibold text-primary">Developer tools</p>
+          <p className="mt-0.5 text-[12.5px] text-muted">Create API keys and configure signed webhooks.</p>
+        </a>
+      </div>
+    </SettingsCard>
+  );
 }
 
 /* ------------------------------------------------------------------ page */
@@ -916,8 +1147,11 @@ export default function SettingsPage() {
 
           {/* ============================================================ Security */}
           <section aria-labelledby="security-heading">
-            <SectionTitle id="security" title="Security" subtitle="Password, active sessions, and signed-in devices" />
+            <SectionTitle id="security" title="Security" subtitle="Two-factor authentication, password, active sessions, and signed-in devices" />
             <div className="space-y-3.5">
+              <EmailVerificationCard />
+              <TwoFactorCard />
+              <QuickLinksCard />
               <SettingsCard>
                 <form onSubmit={(event) => void handleChangePassword(event)} className="px-4 py-4 sm:px-5">
                   <div className="flex items-start gap-3">

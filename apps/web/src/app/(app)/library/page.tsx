@@ -2,20 +2,49 @@
 
 import { Suspense, useCallback, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { FolderPlus } from "lucide-react";
+import { FolderPlus, Link2 } from "lucide-react";
 import { useUpload } from "@/components/providers/upload-provider";
 import { DocumentsExplorer } from "@/components/documents/documents-explorer";
 import { CollectionDialog } from "@/components/collections/collection-dialog";
 import { HeaderActions } from "@/components/layout/header-actions";
 import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/feedback";
+import { InlineError, Skeleton } from "@/components/ui/feedback";
+import { Sheet } from "@/components/ui/sheet";
+import { api } from "@/lib/api";
+import { errorMessage } from "@/lib/format";
+import { useToast } from "@/components/providers/toast-provider";
 
 function LibraryPageInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const initialDocId = searchParams.get("doc");
   const [collectionDialogOpen, setCollectionDialogOpen] = useState(false);
+  const [urlOpen, setUrlOpen] = useState(false);
+  const [urlValue, setUrlValue] = useState("");
+  const [urlBusy, setUrlBusy] = useState(false);
+  const [urlError, setUrlError] = useState<string | null>(null);
   const { bumpDataVersion } = useUpload();
+  const { toast } = useToast();
+
+  const importUrl = async () => {
+    if (!urlValue.trim()) {
+      setUrlError("Paste a public document URL.");
+      return;
+    }
+    setUrlBusy(true);
+    setUrlError(null);
+    try {
+      await api.documents.importUrl(urlValue.trim());
+      toast.success("Import started", "The document is downloading and indexing.");
+      setUrlValue("");
+      setUrlOpen(false);
+      bumpDataVersion();
+    } catch (err) {
+      setUrlError(errorMessage(err));
+    } finally {
+      setUrlBusy(false);
+    }
+  };
 
   const handlePreviewClose = useCallback(() => {
     if (searchParams.get("doc")) {
@@ -38,6 +67,17 @@ function LibraryPageInner() {
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="md"
+            leftIcon={<Link2 className="size-4" />}
+            onClick={() => {
+              setUrlError(null);
+              setUrlOpen(true);
+            }}
+          >
+            Import URL
+          </Button>
           <Button
             variant="tinted"
             size="md"
@@ -67,6 +107,42 @@ function LibraryPageInner() {
           router.push(`/collections/${collection.id}`);
         }}
       />
+
+      <Sheet
+        open={urlOpen}
+        onClose={() => !urlBusy && setUrlOpen(false)}
+        title="Import from URL"
+        description="Paste a public link to a PDF, DOCX, PPTX, XLSX, TXT, MD, or CSV file. Private and local network addresses are blocked."
+        size="md"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setUrlOpen(false)} disabled={urlBusy}>
+              Cancel
+            </Button>
+            <Button loading={urlBusy} onClick={() => void importUrl()} leftIcon={<Link2 className="size-4" />}>
+              Import document
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          {urlError ? <InlineError message={urlError} /> : null}
+          <div>
+            <label htmlFor="import-url" className="mb-1.5 block text-[13px] font-medium text-muted">
+              Document URL
+            </label>
+            <input
+              id="import-url"
+              type="url"
+              className="input-base w-full"
+              placeholder="https://example.com/report.pdf"
+              value={urlValue}
+              onChange={(event) => setUrlValue(event.target.value)}
+              autoFocus
+            />
+          </div>
+        </div>
+      </Sheet>
     </div>
   );
 }
