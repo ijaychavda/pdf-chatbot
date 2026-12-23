@@ -7,7 +7,7 @@ from pathlib import Path
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
-# Make the apps/api package importable when Alembic runs from the CLI.
+# Make the backend package importable when Alembic runs from the CLI.
 API_DIR = Path(__file__).resolve().parents[1]
 if str(API_DIR) not in sys.path:
     sys.path.insert(0, str(API_DIR))

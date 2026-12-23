@@ -7,7 +7,7 @@ from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 API_DIR = Path(__file__).resolve().parents[2]
-ROOT_DIR = API_DIR.parents[1]
+ROOT_DIR = API_DIR.parent  # repository root (backend/ and frontend/ live here)
 
 
 class Settings(BaseSettings):

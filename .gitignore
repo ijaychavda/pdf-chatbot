@@ -16,7 +16,7 @@ next-env.d.ts
 *.tsbuildinfo
 
 # Runtime data & logs (local SQLite DB, uploaded PDFs, logs)
-apps/api/data/
+backend/data/
 *.log
 *.db
 *.db-shm

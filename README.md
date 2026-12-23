@@ -30,20 +30,20 @@ Works with **zero API keys** — local embeddings and extractive quiz generation
 
 ```
 .
-├── apps
-│   ├── api                  # FastAPI backend
-│   │   ├── app
-│   │   │   ├── api          # Route modules (auth, documents, conversations, quiz, saved, …)
-│   │   │   ├── core         # Config, DB, security, middleware, storage, rate limiting
-│   │   │   └── services     # Ingestion, retrieval, RAG, quiz generator, embeddings, export
-│   │   ├── tests            # pytest suite
-│   │   ├── data             # Local SQLite DB + uploads (git-ignored, auto-created)
-│   │   └── run.py           # Uvicorn entry point
-│   └── web                  # Next.js frontend
-│       └── src
-│           ├── app          # Routes: (auth), (app)/dashboard, library, chat, quiz, saved, …
-│           ├── components   # UI kit, layout, chat, quiz, pdf, collections
-│           └── lib          # API client, types, formatting helpers
+├── backend                  # FastAPI backend
+│   ├── app
+│   │   ├── api              # Route modules (auth, documents, conversations, quiz, saved, …)
+│   │   ├── core             # Config, DB, security, middleware, storage, rate limiting
+│   │   └── services         # Ingestion, retrieval, RAG, quiz generator, embeddings, export
+│   ├── alembic              # Database migrations
+│   ├── tests                # pytest suite
+│   ├── data                 # Local SQLite DB + uploads (git-ignored, auto-created)
+│   └── run.py               # Uvicorn entry point
+├── frontend                 # Next.js frontend
+│   └── src
+│       ├── app              # Routes: (auth), (app)/dashboard, library, chat, quiz, saved, …
+│       ├── components       # UI kit, layout, chat, quiz, pdf, collections
+│       └── lib              # API client, types, formatting helpers
 └── README.md
 ```
 
@@ -57,7 +57,7 @@ Works with **zero API keys** — local embeddings and extractive quiz generation
 ### 1. Backend (API)
 
 ```bash
-cd apps/api
+cd backend
 python -m venv .venv
 # Windows: .venv\Scripts\activate
 source .venv/bin/activate
@@ -71,7 +71,7 @@ python run.py
 ### 2. Frontend (Web)
 
 ```bash
-cd apps/web
+cd frontend
 npm install
 npm run dev
 ```
@@ -89,14 +89,14 @@ On the login page, click **Use demo** to fill these credentials.
 
 ## Configuration
 
-Settings are read from environment variables or `.env` files at the repository root / `apps/api/.env`. Every setting has a sensible local default.
+Settings are read from environment variables or `.env` files at the repository root / `backend/.env`. Every setting has a sensible local default.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `ENVIRONMENT` | `development` | Set to `production` to disable demo seeding |
 | `SECRET_KEY` | dev placeholder | JWT signing key — change in production |
-| `DATABASE_URL` | SQLite `apps/api/data/pdfchat.db` | SQLAlchemy database URL |
-| `DATA_DIR` | `apps/api/data` | Uploaded files and storage root |
+| `DATABASE_URL` | SQLite `backend/data/pdfchat.db` | SQLAlchemy database URL |
+| `DATA_DIR` | `backend/data` | Uploaded files and storage root |
 | `CORS_ORIGINS` / `FRONTEND_URL` | `http://localhost:3000` | Frontend origin(s) |
 | `SEED_DEMO_ON_STARTUP` | `true` | Seed the sample workspace on startup |
 | `DEMO_EMAIL` / `DEMO_PASSWORD` | `demo@pdfchat.app` / `Demo1234!` | Demo account credentials |
@@ -117,12 +117,12 @@ Settings are read from environment variables or `.env` files at the repository r
 
 ```bash
 # API test suite
-cd apps/api
+cd backend
 .venv\Scripts\python.exe -m pytest        # Windows
 # or: .venv/bin/python -m pytest
 
 # Frontend typecheck
-cd apps/web
+cd frontend
 npm run typecheck
 ```
 

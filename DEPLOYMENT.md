@@ -78,24 +78,24 @@ For optional neural local embeddings/reranker, install `sentence-transformers` i
 
 ```bash
 # API
-cd apps/api
+cd backend
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 alembic upgrade head   # run.py also migrates on startup
 python run.py
 
 # Web
-cd ../web
+cd ../frontend
 npm ci
 npm run build
 npm start
 ```
 
-Set environment variables in `apps/api/.env` and `apps/web/.env.local` as needed.
+Set environment variables in `backend/.env` and `frontend/.env.local` as needed.
 
 ## Tests
 
 ```bash
-cd apps/api && .venv/bin/pytest
-cd apps/web && npx tsc --noEmit && npm run build
+cd backend && .venv/bin/pytest
+cd frontend && npx tsc --noEmit && npm run build
 ```
