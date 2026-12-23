@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
@@ -20,6 +21,7 @@ from app.models import (
     Document,
     Message,
     MessageCitation,
+    QuizAttempt,
     SavedNote,
     User,
     UserSession,
@@ -49,10 +51,25 @@ def _load_user(db: Session, user_id: str) -> User:
     return user
 
 
+def _impersonation_info(request: Request, db: Session) -> dict[str, Any] | None:
+    impersonator_id = getattr(request.state, "impersonator_id", None)
+    if not impersonator_id:
+        return None
+    impersonator = db.get(User, impersonator_id)
+    return {
+        "impersonator_id": impersonator_id,
+        "impersonator_email": impersonator.email if impersonator else None,
+        "impersonator_name": impersonator.full_name if impersonator else None,
+    }
+
+
 @router.get("")
 def get_me(request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)) -> dict:
     db_user = _load_user(db, user.id)
-    return {"user": user_out(db_user, used_bytes=storage_used_bytes(db, db_user.id))}
+    return {
+        "user": user_out(db_user, used_bytes=storage_used_bytes(db, db_user.id)),
+        "impersonating": _impersonation_info(request, db),
+    }
 
 
 @router.patch("")
@@ -102,6 +119,11 @@ def change_password(
     user: User = Depends(get_current_user),
 ) -> dict:
     enforce_rate_limit(request, "me:password", 10, 900, suffix=user.id)
+    if getattr(request.state, "impersonator_id", None):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You can't change the password while impersonating another account.",
+        )
     db_user = _load_user(db, user.id)
     if not verify_password(payload.current_password, db_user.password_hash):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Your current password is incorrect.")
@@ -202,6 +224,9 @@ def export_account(db: Session = Depends(get_db), user: User = Depends(get_curre
             | {"messages": msg_out}
         )
     notes = db.scalars(select(SavedNote).where(SavedNote.user_id == user.id).order_by(SavedNote.created_at.desc())).all()
+    quizzes = db.scalars(
+        select(QuizAttempt).where(QuizAttempt.user_id == user.id).order_by(QuizAttempt.started_at.asc())
+    ).all()
     payload = {
         "exported_at": datetime.now(timezone.utc).isoformat(),
         "user": user_out(db_user, used_bytes=storage_used_bytes(db, db_user.id)),
@@ -209,6 +234,22 @@ def export_account(db: Session = Depends(get_db), user: User = Depends(get_curre
         "documents": [document_out(d) for d in documents],
         "conversations": conv_out,
         "saved_answers": [saved_out(n, available_doc_ids=docs_available) for n in notes],
+        "quiz_attempts": [
+            {
+                "id": q.id,
+                "title": q.title,
+                "config": q.config or {},
+                "questions": q.questions or [],
+                "answers": q.answers,
+                "status": q.status,
+                "score": q.score,
+                "total": q.total,
+                "percentage": q.percentage,
+                "started_at": iso(q.started_at),
+                "completed_at": iso(q.completed_at),
+            }
+            for q in quizzes
+        ],
     }
     body = json.dumps(payload, ensure_ascii=False, indent=2)
     filename = f"pdfchat-export-{datetime.now(timezone.utc).strftime('%Y%m%d')}.json"
@@ -221,10 +262,16 @@ def export_account(db: Session = Depends(get_db), user: User = Depends(get_curre
 @router.delete("")
 def delete_account(
     payload: DeleteAccountRequest,
+    request: Request,
     response: Response,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict:
+    if getattr(request.state, "impersonator_id", None):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You can't delete the account while impersonating it.",
+        )
     db_user = _load_user(db, user.id)
     if not verify_password(payload.password, db_user.password_hash):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Your password is incorrect.")

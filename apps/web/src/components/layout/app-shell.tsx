@@ -17,6 +17,7 @@ import {
   PanelLeftOpen,
   Plus,
   Settings as SettingsIcon,
+  ShieldCheck,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { cn, formatBytes, firstName } from "@/lib/format";
@@ -30,6 +31,7 @@ import { Kbd } from "@/components/ui/feedback";
 import { CollectionGlyph } from "@/components/collections/collection-glyph";
 import { CollectionDialog } from "@/components/collections/collection-dialog";
 import { HeaderActions } from "@/components/layout/header-actions";
+import { StatusBanner } from "@/components/layout/status-banner";
 import { UserAvatar } from "@/components/layout/user-avatar";
 
 const COLLAPSE_KEY = "pdfchat:sidebar-collapsed";
@@ -82,11 +84,15 @@ function Sidebar({
   };
 
   const pct = storage && storage.quota > 0 ? Math.min(100, (storage.used / storage.quota) * 100) : 0;
+  const isStaff = Boolean(user && ["moderator", "admin", "super_admin"].includes(user.role));
+  const navItems = isStaff
+    ? [...NAV_ITEMS, { href: "/admin", label: "Admin Console", icon: ShieldCheck }]
+    : NAV_ITEMS;
 
   return (
     <aside
       className={cn(
-        "fixed inset-y-0 left-0 z-40 hidden flex-col border-r border-separator bg-[var(--bg-glass)] backdrop-blur-2xl backdrop-saturate-150 transition-[width] duration-300 ease-[cubic-bezier(0.3,0.9,0.3,1)] lg:flex",
+        "app-shell-sidebar fixed inset-y-0 left-0 z-40 hidden flex-col border-r border-separator bg-[var(--bg-glass)] backdrop-blur-2xl backdrop-saturate-150 transition-[width] duration-300 ease-[cubic-bezier(0.3,0.9,0.3,1)] lg:flex",
         collapsed ? "w-[84px]" : "w-[268px]",
       )}
       aria-label="Main navigation"
@@ -153,7 +159,7 @@ function Sidebar({
       {/* Scrollable nav */}
       <div className="thin-scrollbar mt-3 min-h-0 flex-1 overflow-y-auto px-3 pb-2">
         <nav className="space-y-0.5">
-          {NAV_ITEMS.map((item) => {
+          {navItems.map((item) => {
             const Icon = item.icon;
             const active = navItemActive(pathname, item.href);
             return (
@@ -422,7 +428,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   }, [user, pathname, dataVersion, refreshSidebar]);
 
   return (
-    <div className="min-h-dvh bg-canvas">
+    <div className="app-shell-root min-h-dvh bg-canvas">
+      <StatusBanner />
       {!isChat ? (
         <Sidebar
           pathname={pathname}

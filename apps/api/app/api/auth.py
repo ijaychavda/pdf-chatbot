@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import base64
 import hashlib
 import secrets
@@ -16,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import (
     SESSION_EXPIRED_DETAIL,
+    account_status_detail,
     client_ip,
     device_label,
     enforce_rate_limit,
@@ -24,10 +24,14 @@ from app.api.deps import (
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.security import (
+    OAUTH_STATE_COOKIE,
+    OAUTH_STATE_TTL_SECONDS,
     REFRESH_COOKIE,
     clear_auth_cookies,
     create_access_token,
+    create_oauth_state_token,
     decode_access_token,
+    decode_oauth_state_token,
     generate_token,
     hash_password,
     hash_token,
@@ -55,6 +59,9 @@ GOOGLE_USERINFO_URL = "https://www.googleapis.com/oauth2/v3/userinfo"
 
 RESET_TOKEN_TTL_MINUTES = 30
 _RESET_INVALID_DETAIL = "This password reset link is invalid or has expired. Please request a new one."
+_GOOGLE_NOT_CONFIGURED_DETAIL = (
+    "Google sign-in isn't configured on this deployment. Use email and password instead."
+)
 
 
 # --------------------------------------------------------------------------- session helpers
@@ -177,9 +184,17 @@ def login(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect email or password. Please check your details and try again.",
         )
+    if (getattr(user, "status", "active") or "active") != "active":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=account_status_detail(user.status),
+        )
+    now = utcnow()
+    user.last_login_at = now
+    user.last_active_at = now
     if user.password_hash and password_needs_rehash(user.password_hash):
         user.password_hash = hash_password(payload.password)
-        user.updated_at = utcnow()
+        user.updated_at = now
     return _auth_response(db, user, request, response, remember=payload.remember)
 
 
@@ -201,9 +216,17 @@ def refresh(
     user = db.get(User, session.user_id)
     if user is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=SESSION_EXPIRED_DETAIL)
+    now = utcnow()
+    if (getattr(user, "status", "active") or "active") != "active":
+        session.revoked_at = now
+        session.last_used_at = now
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=account_status_detail(user.status),
+        )
 
     # Rotate: revoke the presented session and issue a new one.
-    now = utcnow()
     session.revoked_at = now
     session.last_used_at = now
     settings = get_settings()
@@ -219,6 +242,8 @@ def refresh(
     )
     db.add(new_session)
     db.flush()
+    user.last_login_at = now
+    user.last_active_at = now
     access_token = create_access_token(user.id, new_session.id, settings)
     db.commit()
     db.refresh(user)
@@ -365,16 +390,49 @@ def providers(db: Session = Depends(get_db)) -> dict[str, Any]:
 
 
 @router.get("/callback/google")
-def google_callback(request: Request, response: Response, db: Session = Depends(get_db)) -> dict[str, Any]:
+def google_callback(
+    request: Request, response: Response, db: Session = Depends(get_db)
+) -> dict[str, Any]:
     """Handle the Google OAuth callback after the user authorizes."""
     settings = get_settings()
+    if not _google_configured(settings):
+        raise HTTPException(
+            status_code=status.HTTP_501_NOT_IMPLEMENTED,
+            detail=_GOOGLE_NOT_CONFIGURED_DETAIL,
+        )
     code = request.query_params.get("code")
     if not code:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Missing authorization code from Google.",
         )
-    return _google_exchange_code(db, code, request, response)
+    state = request.query_params.get("state")
+    stored = decode_oauth_state_token(request.cookies.get(OAUTH_STATE_COOKIE), settings)
+    if stored is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Your Google sign-in session is missing or has expired. Please try again.",
+        )
+    if not state or not secrets.compare_digest(str(stored.get("state", "")), str(state)):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Google sign-in could not be verified. Please try again.",
+        )
+    if stored.get("provider") != "google":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Google sign-in could not be verified. Please try again.",
+        )
+    response.delete_cookie(
+        OAUTH_STATE_COOKIE, path="/", samesite="lax", secure=settings.cookie_secure
+    )
+    return _google_exchange_code(
+        db,
+        code,
+        request,
+        response,
+        code_verifier=str(stored["code_verifier"]),
+    )
 
 
 @router.get("/callback/apple")
@@ -404,25 +462,47 @@ def oauth(provider: str, payload: OAuthRequest, request: Request, response: Resp
     raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unknown sign-in provider.")
 
 
-def _google_initiate(request: Request, response: Response, db: Session, settings: Any) -> dict[str, Any]:
-    """Initiate Google OAuth 2.0 authorization code flow.
+def _google_configured(settings: Any) -> bool:
+    return bool(settings.oauth_google_client_id and settings.oauth_google_client_secret)
 
-    Returns an OAuth URL that the frontend should redirect the browser to.
-    After the user authorizes, Google redirects back to /auth/callback/google?code=...
+
+def _google_initiate(request: Request, response: Response, db: Session, settings: Any) -> dict[str, Any]:
+    """Initiate Google OAuth 2.0 authorization code flow with PKCE.
+
+    Returns an OAuth URL that the frontend should redirect the browser to. The PKCE
+    verifier and the anti-CSRF state are bound together in a short-lived signed
+    httpOnly cookie so the callback can validate both without server-side state.
     """
-    # Generate PKCE code verifier and challenge
+    if not _google_configured(settings):
+        raise HTTPException(
+            status_code=status.HTTP_501_NOT_IMPLEMENTED,
+            detail=_GOOGLE_NOT_CONFIGURED_DETAIL,
+        )
+
+    # Generate PKCE code verifier and challenge.
     verifier = base64.urlsafe_b64encode(secrets.token_bytes(32)).rstrip(b"=").decode()
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    state = secrets.token_urlsafe(24)
+
+    response.set_cookie(
+        OAUTH_STATE_COOKIE,
+        create_oauth_state_token(state, verifier, provider="google", settings=settings),
+        httponly=True,
+        max_age=OAUTH_STATE_TTL_SECONDS,
+        secure=settings.cookie_secure,
+        samesite="lax",
+        path="/",
+    )
 
     redirect_uri = f"{settings.frontend_url}/auth/callback/google"
 
-    # Build query string manually
+    # Build query string manually.
     qs_parts = [
-        f"client_id={settings.oauth_google_client_id or 'demo-client-id'}",
+        f"client_id={quote(settings.oauth_google_client_id, safe='')}",
         f"redirect_uri={quote(redirect_uri, safe='')}",
         "response_type=code",
         "scope=openid profile email",
-        f"state={secrets.token_urlsafe(16)}",
+        f"state={quote(state, safe='')}",
         f"code_challenge={challenge}",
         "code_challenge_method=S256",
     ]
@@ -431,25 +511,34 @@ def _google_initiate(request: Request, response: Response, db: Session, settings
 
 
 def _google_exchange_code(
-    db: Session, code: str, request: Request, response: Response
+    db: Session,
+    code: str,
+    request: Request,
+    response: Response,
+    *,
+    code_verifier: str,
 ) -> dict[str, Any]:
-    """Exchange the Google authorization code for tokens and user info."""
+    """Exchange the Google authorization code (with PKCE) for tokens and user info."""
+    settings = get_settings()
+    if not _google_configured(settings):
+        raise HTTPException(
+            status_code=status.HTTP_501_NOT_IMPLEMENTED,
+            detail=_GOOGLE_NOT_CONFIGURED_DETAIL,
+        )
 
-    async def _exchange() -> tuple[dict[str, Any], dict[str, Any]]:
-        settings = get_settings()
-        async with httpx.AsyncClient() as client:
-            # Step 1: Exchange the authorization code for tokens.
-            token_resp = await client.post(
+    try:
+        with httpx.Client(timeout=30.0) as client:
+            token_resp = client.post(
                 GOOGLE_TOKEN_URL,
                 data={
                     "code": code,
-                    "client_id": settings.oauth_google_client_id or "demo-client-id",
-                    "client_secret": settings.oauth_google_client_secret or "demo-client-secret",
+                    "client_id": settings.oauth_google_client_id,
+                    "client_secret": settings.oauth_google_client_secret,
                     "redirect_uri": f"{settings.frontend_url}/auth/callback/google",
                     "grant_type": "authorization_code",
+                    "code_verifier": code_verifier,
                 },
                 headers={"Content-Type": "application/x-www-form-urlencoded"},
-                timeout=30.0,
             )
             if token_resp.status_code != 200:
                 raise HTTPException(
@@ -457,22 +546,22 @@ def _google_exchange_code(
                     detail="Google token exchange failed. Please try again.",
                 )
             tokens = token_resp.json()
+            if not tokens.get("access_token"):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Google token exchange failed. Please try again.",
+                )
 
-            # Step 2: Fetch the user profile.
-            userinfo_resp = await client.get(
+            userinfo_resp = client.get(
                 GOOGLE_USERINFO_URL,
                 headers={"Authorization": f"Bearer {tokens['access_token']}"},
-                timeout=30.0,
             )
             if userinfo_resp.status_code != 200:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="Google userinfo request failed.",
                 )
-            return tokens, userinfo_resp.json()
-
-    try:
-        tokens, userinfo = asyncio.run(_exchange())
+            userinfo = userinfo_resp.json()
     except HTTPException:
         raise
     except Exception:
@@ -489,7 +578,6 @@ def _google_exchange_code(
             status_code=status.HTTP_400_BAD_REQUEST, detail="Google did not return an email address."
         )
 
-    settings = get_settings()
     user = db.scalar(select(User).where(User.email == email))
     if user is None:
         user = User(
@@ -503,6 +591,11 @@ def _google_exchange_code(
         db.add(user)
         db.flush()
     else:
+        if (getattr(user, "status", "active") or "active") != "active":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=account_status_detail(user.status),
+            )
         if given_name or family_name:
             user.full_name = (f"{given_name} {family_name}".strip() or user.full_name)[:160]
         if userinfo.get("picture"):

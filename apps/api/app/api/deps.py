@@ -3,14 +3,15 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from fastapi import HTTPException, Request, status
+from fastapi import Depends, HTTPException, Request, status
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.db import SessionLocal
 from app.core.rate_limit import limiter
 from app.core.security import ACCESS_COOKIE, REFRESH_COOKIE, decode_access_token, hash_token
-from app.models import User, UserSession, utcnow
+from app.models import ADMIN_ROLES, User, UserSession, utcnow
 
 SESSION_EXPIRED_DETAIL = "Your session has expired. Please sign in again."
 
@@ -86,6 +87,16 @@ def enforce_rate_limit(
         )
 
 
+def account_status_detail(status_value: str | None) -> str:
+    if status_value == "suspended":
+        return "Your account has been suspended. Contact support if you believe this is a mistake."
+    if status_value == "deleted":
+        return "This account has been deleted."
+    if status_value == "pending_verification":
+        return "Please verify your email address before continuing."
+    return "Your account is not active. Contact support for help."
+
+
 def get_current_user(request: Request) -> User:
     """Resolve the authenticated user from the httpOnly access cookie.
 
@@ -110,12 +121,7 @@ def get_current_user(request: Request) -> User:
     db = SessionLocal()
     try:
         session = db.get(UserSession, payload["sid"])
-        if (
-            session is None
-            or session.user_id != payload["sub"]
-            or session.revoked_at is not None
-            or session.expires_at <= now
-        ):
+        if session is None or session.user_id != payload["sub"]:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail=SESSION_EXPIRED_DETAIL,
@@ -128,13 +134,138 @@ def get_current_user(request: Request) -> User:
                 detail=SESSION_EXPIRED_DETAIL,
                 headers={"WWW-Authenticate": "Cookie"},
             )
+        # Account-status checks come before session validity so suspended/deleted accounts
+        # always receive a clear 403 (even after their sessions were revoked).
+        if (user.status or "active") != "active":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=account_status_detail(user.status),
+            )
+        if session.revoked_at is not None or session.expires_at <= now:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail=SESSION_EXPIRED_DETAIL,
+                headers={"WWW-Authenticate": "Cookie"},
+            )
+        # Track activity without writing on every single request.
+        if user.last_active_at is None or (now - user.last_active_at).total_seconds() >= 60:
+            user.last_active_at = now
+            db.commit()
         request.state.session_id = session.id
         request.state.user_id = user.id
+        request.state.impersonator_id = payload.get("impersonator_id")
         # Detach so attribute access keeps working after the session closes.
         db.expunge(user)
         return user
     finally:
         db.close()
+
+
+# --------------------------------------------------------------------------- RBAC / admin guards
+
+
+def require_role(*allowed_roles: str):
+    """Dependency factory restricting a route to the listed roles."""
+    allowed = frozenset(allowed_roles)
+
+    def _dependency(user: User = Depends(get_current_user)) -> User:
+        if (user.role or "user") not in allowed:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You don't have permission to access this resource.",
+            )
+        return user
+
+    return _dependency
+
+
+require_moderator = require_role("moderator", "admin", "super_admin")
+require_admin = require_role("admin", "super_admin")
+require_super_admin = require_role("super_admin")
+
+
+def enforce_not_self_lockout(actor: User, target_id: str, *, action: str = "modify") -> None:
+    if actor.id != target_id:
+        return
+    messages = {
+        "suspend": "You can't suspend your own account.",
+        "activate": "You can't change the status of your own account here.",
+        "delete": "You can't delete your own account.",
+        "demote": "You can't change your own role.",
+    }
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail=messages.get(action, "You can't perform this action on your own account."),
+    )
+
+
+def enforce_last_super_admin(
+    db: Session,
+    target: User,
+    *,
+    new_role: str | None = None,
+    new_status: str | None = None,
+) -> None:
+    """Refuse to demote/suspend/delete the final active super admin."""
+    if target.role != "super_admin" or (target.status or "active") != "active":
+        return
+    losing_super = (new_role is not None and new_role != "super_admin") or (
+        new_status is not None and new_status != "active"
+    )
+    if not losing_super:
+        return
+    others = int(
+        db.scalar(
+            select(func.count(User.id)).where(
+                User.role == "super_admin",
+                User.status == "active",
+                User.id != target.id,
+            )
+        )
+        or 0
+    )
+    if others == 0:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="At least one active super admin must remain.",
+        )
+
+
+def ensure_super_admin_for_role_change(
+    actor: User,
+    *,
+    old_role: str | None = None,
+    new_role: str | None = None,
+) -> None:
+    """Only a super admin may grant, revoke, or create admin / super_admin roles."""
+    if actor.role == "super_admin":
+        return
+    if (old_role in ADMIN_ROLES) or (new_role in ADMIN_ROLES):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only a super admin can promote, demote, or create admin accounts.",
+        )
+
+
+def ensure_can_manage_user(actor: User, target: User) -> None:
+    """Admins can't manage super admins; moderators can't manage privileged accounts."""
+    if actor.role == "super_admin" or actor.id == target.id:
+        return
+    if actor.role == "admin":
+        if target.role in ADMIN_ROLES:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only a super admin can manage admin accounts.",
+            )
+        return
+    if actor.role == "moderator":
+        if target.role != "user":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Moderators can only moderate standard user accounts.",
+            )
+        return
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not allowed.")
 
 
 def find_active_refresh_session(db: Session, raw_token: str | None) -> UserSession | None:
@@ -147,8 +278,6 @@ def find_active_refresh_session(db: Session, raw_token: str | None) -> UserSessi
 
 
 def select_session_by_hash(db: Session, token_hash: str) -> Any:
-    from sqlalchemy import select
-
     return select(UserSession).where(UserSession.refresh_token_hash == token_hash)
 
 

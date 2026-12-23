@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import enforce_rate_limit, get_current_user
@@ -164,12 +164,17 @@ def _resolve_documents(db: Session, user: User, payload: QuizConfig) -> list[Doc
     return docs
 
 
-def _load_chunks(db: Session, docs: list[Document]) -> tuple[list[SourceChunk], list[dict[str, str]]]:
+def _load_chunks(
+    db: Session, user_id: str, docs: list[Document]
+) -> tuple[list[SourceChunk], list[dict[str, str]]]:
     doc_ids = [d.id for d in docs]
     title_by_id = {d.id: _display_title(d) for d in docs}
     rows = db.execute(
         select(DocumentChunk)
-        .where(DocumentChunk.document_id.in_(doc_ids))
+        .where(
+            DocumentChunk.user_id == user_id,
+            DocumentChunk.document_id.in_(doc_ids),
+        )
         .order_by(DocumentChunk.document_id.asc(), DocumentChunk.chunk_index.asc())
     ).scalars().all()
     by_doc: dict[str, list[DocumentChunk]] = {doc_id: [] for doc_id in doc_ids}
@@ -216,7 +221,7 @@ def generate_quiz_endpoint(
     enforce_rate_limit(request, "quiz:generate", 30, 3600, suffix=user.id)
 
     docs = _resolve_documents(db, user, payload)
-    chunks, sources = _load_chunks(db, docs)
+    chunks, sources = _load_chunks(db, user.id, docs)
     if not chunks:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -268,15 +273,21 @@ def quiz_history(
     user: User = Depends(get_current_user),
 ) -> QuizHistoryResponse:
     """Completed quiz attempts, newest first."""
-    attempts = list(
+    stmt = select(QuizAttempt).where(
+        QuizAttempt.user_id == user.id, QuizAttempt.status == "completed"
+    )
+    total = int(db.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
+    page = list(
         db.scalars(
-            select(QuizAttempt)
-            .where(QuizAttempt.user_id == user.id, QuizAttempt.status == "completed")
-            .order_by(QuizAttempt.completed_at.desc(), QuizAttempt.started_at.desc())
+            stmt.order_by(
+                QuizAttempt.completed_at.desc(),
+                QuizAttempt.started_at.desc(),
+                QuizAttempt.id.desc(),
+            )
+            .limit(limit)
+            .offset(offset)
         ).all()
     )
-    total = len(attempts)
-    page = attempts[offset : offset + limit]
     items = [
         QuizHistoryItem(
             id=a.id,

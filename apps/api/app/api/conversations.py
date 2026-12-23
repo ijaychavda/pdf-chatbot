@@ -278,16 +278,14 @@ def list_conversations(
             )
         stmt = stmt.where(or_(*scope_conditions))
 
-    convs = list(db.scalars(stmt).all())
+    total = int(db.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
     if sort == "oldest":
-        convs.sort(key=lambda c: c.last_msg_at)
+        order_by = (Conversation.last_msg_at.asc(), Conversation.id.asc())
     elif sort == "title":
-        convs.sort(key=lambda c: c.title.lower())
+        order_by = (func.lower(Conversation.title).asc(), Conversation.id.asc())
     else:
-        convs.sort(key=lambda c: (c.is_pinned, c.last_msg_at), reverse=True)
-
-    total = len(convs)
-    page = convs[offset : offset + limit]
+        order_by = (Conversation.is_pinned.desc(), Conversation.last_msg_at.desc(), Conversation.id.desc())
+    page = list(db.scalars(stmt.order_by(*order_by).limit(limit).offset(offset)).all())
     return {"items": _conversation_cards(db, user.id, page), "total": total, "limit": limit, "offset": offset}
 
 

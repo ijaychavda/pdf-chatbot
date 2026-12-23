@@ -12,12 +12,13 @@ import {
 } from "react";
 import { api, ApiError, setSessionExpiredHandler } from "@/lib/api";
 import { useToast } from "@/components/providers/toast-provider";
-import type { Preferences, User } from "@/lib/types";
+import type { ImpersonationInfo, Preferences, User } from "@/lib/types";
 import { DEFAULT_PREFERENCES } from "@/lib/types";
 
 interface AuthContextValue {
   user: User | null;
   loading: boolean;
+  impersonating: ImpersonationInfo | null;
   login: (email: string, password: string, remember: boolean) => Promise<User>;
   register: (fullName: string, email: string, password: string) => Promise<User>;
   logout: () => Promise<void>;
@@ -25,6 +26,7 @@ interface AuthContextValue {
   setUser: (user: User | null) => void;
   updatePreferences: (partial: Partial<Preferences>) => Promise<void>;
   updateProfile: (fullName: string) => Promise<void>;
+  stopImpersonating: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -39,6 +41,7 @@ function normalizeUser(user: User): User {
 export function AuthProvider({ children }: { children: ReactNode }) {
   const { toast } = useToast();
   const [user, setUserState] = useState<User | null>(null);
+  const [impersonating, setImpersonating] = useState<ImpersonationInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const userRef = useRef<User | null>(null);
 
@@ -62,7 +65,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     (async () => {
       try {
         const data = await api.me.get();
-        if (!cancelled) setUser(data.user);
+        if (!cancelled) {
+          setUser(data.user);
+          setImpersonating(data.impersonating ?? null);
+        }
       } catch (error) {
         if (!cancelled) {
           if (!(error instanceof ApiError) || error.status !== 401) {
@@ -83,6 +89,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     async (email: string, password: string, remember: boolean) => {
       const data = await api.auth.login({ email: email.trim(), password, remember });
       setUser(data.user);
+      setImpersonating(null);
       return normalizeUser(data.user);
     },
     [setUser],
@@ -92,6 +99,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     async (fullName: string, email: string, password: string) => {
       const data = await api.auth.register({ full_name: fullName.trim(), email: email.trim(), password, remember: true });
       setUser(data.user);
+      setImpersonating(null);
       return normalizeUser(data.user);
     },
     [setUser],
@@ -104,15 +112,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Even if the API is unreachable, clear the local session view.
     }
     setUser(null);
+    setImpersonating(null);
   }, [setUser]);
 
   const refreshUser = useCallback(async () => {
     try {
       const data = await api.me.get();
       setUser(data.user);
+      setImpersonating(data.impersonating ?? null);
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) setUser(null);
     }
+  }, [setUser]);
+
+  const stopImpersonating = useCallback(async () => {
+    const data = await api.admin.users.stopImpersonation();
+    setUser(data.user);
+    setImpersonating(null);
   }, [setUser]);
 
   const updatePreferences = useCallback(
@@ -156,6 +172,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     () => ({
       user,
       loading,
+      impersonating,
       login,
       register,
       logout,
@@ -163,8 +180,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setUser,
       updatePreferences,
       updateProfile,
+      stopImpersonating,
     }),
-    [user, loading, login, register, logout, refreshUser, setUser, updatePreferences, updateProfile],
+    [user, loading, impersonating, login, register, logout, refreshUser, setUser, updatePreferences, updateProfile, stopImpersonating],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

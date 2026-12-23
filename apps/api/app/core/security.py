@@ -15,6 +15,8 @@ from app.core.config import Settings, get_settings
 ACCESS_COOKIE = "pdfchat_access"
 REFRESH_COOKIE = "pdfchat_refresh"
 CSRF_COOKIE = "pdfchat_csrf"
+OAUTH_STATE_COOKIE = "pdfchat_oauth_state"
+OAUTH_STATE_TTL_SECONDS = 600
 
 _hasher = PasswordHasher()  # Argon2id defaults (RFC 9106 low-memory profile)
 _DUMMY_HASH = _hasher.hash("not-a-real-password")
@@ -53,16 +55,26 @@ def generate_token(nbytes: int = 48) -> str:
     return secrets.token_urlsafe(nbytes)
 
 
-def create_access_token(user_id: str, session_id: str, settings: Settings | None = None) -> str:
+def create_access_token(
+    user_id: str,
+    session_id: str,
+    settings: Settings | None = None,
+    *,
+    impersonator_id: str | None = None,
+    expires_minutes: int | None = None,
+) -> str:
     settings = settings or get_settings()
     now = datetime.now(timezone.utc)
+    ttl = expires_minutes if expires_minutes is not None else settings.access_token_expire_minutes
     payload: dict[str, Any] = {
         "sub": user_id,
         "sid": session_id,
         "iat": int(now.timestamp()),
-        "exp": int((now + timedelta(minutes=settings.access_token_expire_minutes)).timestamp()),
+        "exp": int((now + timedelta(minutes=ttl)).timestamp()),
         "type": "access",
     }
+    if impersonator_id:
+        payload["impersonator_id"] = impersonator_id
     return jwt.encode(payload, settings.secret_key, algorithm="HS256")
 
 
@@ -73,6 +85,45 @@ def decode_access_token(token: str, settings: Settings | None = None) -> dict[st
     except jwt.PyJWTError:
         return None
     if payload.get("type") != "access" or not payload.get("sub") or not payload.get("sid"):
+        return None
+    return payload
+
+
+def create_oauth_state_token(
+    state: str,
+    code_verifier: str,
+    *,
+    provider: str = "google",
+    settings: Settings | None = None,
+    ttl_seconds: int = OAUTH_STATE_TTL_SECONDS,
+) -> str:
+    """Short-lived signed token binding an OAuth state to its PKCE code verifier."""
+    settings = settings or get_settings()
+    now = datetime.now(timezone.utc)
+    payload: dict[str, Any] = {
+        "state": state,
+        "code_verifier": code_verifier,
+        "provider": provider,
+        "type": "oauth_state",
+        "iat": int(now.timestamp()),
+        "exp": int((now + timedelta(seconds=ttl_seconds)).timestamp()),
+    }
+    return jwt.encode(payload, settings.secret_key, algorithm="HS256")
+
+
+def decode_oauth_state_token(token: str | None, settings: Settings | None = None) -> dict[str, Any] | None:
+    if not token:
+        return None
+    settings = settings or get_settings()
+    try:
+        payload = jwt.decode(token, settings.secret_key, algorithms=["HS256"])
+    except jwt.PyJWTError:
+        return None
+    if (
+        payload.get("type") != "oauth_state"
+        or not payload.get("state")
+        or not payload.get("code_verifier")
+    ):
         return None
     return payload
 

@@ -9,12 +9,13 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import enforce_rate_limit, get_current_user
 from app.core.config import get_settings
 from app.core.db import SessionLocal, get_db
+from app.core.sql_utils import json_array_contains
 from app.core.sse import SSE_HEADERS, sse_comment, sse_line
 from app.core.storage import get_storage
 from app.models import Collection, Document, User, utcnow
@@ -262,27 +263,26 @@ def list_documents(
         else:
             stmt = stmt.where(Document.collection_id == collection_id)
 
-    docs = list(db.scalars(stmt).all())
+    dialect = db.get_bind().dialect.name
     if tag and tag.strip():
-        needle_tag = tag.strip().lower()
-        docs = [d for d in docs if any(t.lower() == needle_tag for t in (d.tags or []))]
+        stmt = stmt.where(json_array_contains(Document.tags, tag.strip(), dialect_name=dialect))
 
+    total = int(db.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
     if sort == "oldest":
-        docs.sort(key=lambda d: d.created_at)
+        order_by = (Document.created_at.asc(), Document.id.asc())
     elif sort == "name":
-        docs.sort(key=lambda d: d.title.lower())
+        order_by = (func.lower(Document.title).asc(), Document.id.asc())
     elif sort == "size":
-        docs.sort(key=lambda d: d.size_bytes, reverse=True)
+        order_by = (Document.size_bytes.desc(), Document.id.desc())
     elif sort == "pages":
-        docs.sort(key=lambda d: (d.page_count is not None, d.page_count or 0), reverse=True)
+        order_by = (Document.page_count.is_(None).asc(), Document.page_count.desc(), Document.id.desc())
     else:
-        docs.sort(key=lambda d: d.created_at, reverse=True)
+        order_by = (Document.created_at.desc(), Document.id.desc())
 
-    total = len(docs)
+    docs = list(db.scalars(stmt.order_by(*order_by).limit(limit).offset(offset)).all())
     names = _collection_names(db, user.id)
-    page_items = docs[offset : offset + limit]
     return {
-        "items": [_serialize(db, d, names) for d in page_items],
+        "items": [_serialize(db, d, names) for d in docs],
         "total": total,
         "limit": limit,
         "offset": offset,

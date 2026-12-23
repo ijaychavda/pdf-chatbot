@@ -16,6 +16,7 @@ import {
   Moon,
   Search,
   Settings,
+  ShieldCheck,
   Sun,
   Upload,
   X,
@@ -267,6 +268,17 @@ export function CommandPaletteProvider({ children }: { children: ReactNode }) {
         run: () => navigate("/settings"),
       },
     ];
+    if (["moderator", "admin", "super_admin"].includes(user.role)) {
+      actions.push({
+        id: "nav:admin",
+        group: "Actions",
+        label: "Open Admin Console",
+        subtitle: "Users, roles, sessions, and audit logs",
+        icon: <ActionIcon icon={ShieldCheck} />,
+        keywords: "admin moderation staff users audit security console",
+        run: () => navigate("/admin"),
+      });
+    }
 
     const convItems: PaletteItem[] = conversations.map((conv) => ({
       id: `conv:${conv.id}`,

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Generator
 from contextlib import contextmanager
+from pathlib import Path
 
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
@@ -59,6 +60,36 @@ def session_scope() -> Generator[Session, None, None]:
         db.close()
 
 
+def alembic_config():
+    """Build an Alembic config pointing at apps/api/alembic for the current database."""
+    from alembic.config import Config
+
+    api_dir = Path(__file__).resolve().parents[2]
+    cfg = Config(str(api_dir / "alembic.ini"))
+    cfg.set_main_option("script_location", str(api_dir / "alembic"))
+    cfg.attributes["database_url"] = settings.database_url
+    return cfg
+
+
+def run_migrations() -> None:
+    """Upgrade the database to the latest Alembic revision.
+
+    Databases created by an older release with ``create_all`` (no ``alembic_version`` table
+    but existing tables) are adopted by stamping the baseline revision first.
+    """
+    from alembic import command
+    from alembic.runtime.migration import MigrationContext
+    from sqlalchemy import inspect
+
+    cfg = alembic_config()
+    with engine.connect() as conn:
+        current = MigrationContext.configure(conn).get_current_revision()
+        has_users = inspect(conn).has_table("users")
+    if has_users and current is None:
+        command.stamp(cfg, "0001_baseline")
+    command.upgrade(cfg, "head")
+
+
 def init_db() -> None:
     """Create extensions/tables/indexes. Safe to call repeatedly."""
     from app import models  # noqa: F401  (register models on Base.metadata)
@@ -68,8 +99,6 @@ def init_db() -> None:
         settings.data_path.mkdir(parents=True, exist_ok=True)
         raw = settings.database_url.split("sqlite:///", 1)[-1].split("?", 1)[0]
         if raw and raw != ":memory:":
-            from pathlib import Path
-
             Path(raw).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
 
     if settings.is_postgres:
@@ -77,7 +106,12 @@ def init_db() -> None:
             conn.execute(text('CREATE EXTENSION IF NOT EXISTS "pgcrypto"'))
             conn.execute(text('CREATE EXTENSION IF NOT EXISTS "vector"'))
 
-    Base.metadata.create_all(bind=engine)
+    if settings.environment.lower() == "test":
+        # Fast schema creation for the isolated SQLite test database.
+        Base.metadata.create_all(bind=engine)
+    else:
+        # Production and local development evolve the schema through versioned migrations.
+        run_migrations()
 
     if settings.is_postgres:
         with engine.begin() as conn:

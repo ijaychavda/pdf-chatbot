@@ -51,10 +51,34 @@ def user_out(user: User, *, used_bytes: int | None = None) -> dict[str, Any]:
         "email_verified": user.email_verified,
         "preferences": merged_preferences(user),
         "storage_quota_bytes": user.storage_quota_b,
+        "role": user.role or "user",
+        "status": user.status or "active",
+        "plan_tier": user.plan_tier or "free",
+        "daily_chat_limit": user.daily_chat_limit,
+        "daily_quiz_limit": user.daily_quiz_limit,
+        "max_file_mb_override": user.max_file_mb_override,
+        "force_password_reset": bool(user.force_password_reset),
+        "last_login_at": iso(user.last_login_at),
+        "last_active_at": iso(user.last_active_at),
         "created_at": iso(user.created_at),
     }
     if used_bytes is not None:
         data["storage_used_bytes"] = used_bytes
+    return data
+
+
+def admin_user_out(user: User, *, used_bytes: int | None = None) -> dict[str, Any]:
+    data = user_out(user, used_bytes=used_bytes)
+    quota = user.storage_quota_b or 0
+    used = used_bytes if used_bytes is not None else 0
+    data.update(
+        {
+            "suspended_reason": user.suspended_reason,
+            "suspended_at": iso(user.suspended_at),
+            "deleted_at": iso(user.deleted_at),
+            "storage_usage_pct": round((used / quota) * 100, 1) if quota > 0 else 0.0,
+        }
+    )
     return data
 
 

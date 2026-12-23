@@ -163,10 +163,11 @@ def test_providers_and_oauth_placeholder(client):
     assert providers.status_code == 200
     body = providers.json()
     assert set(body) >= {"google", "apple", "demo"}
+    # Without configured Google credentials the backend must not fall back to demo credentials.
     res = client.post("/api/v1/auth/oauth/google", json={"provider": "google"})
-    assert res.status_code == 200
-    data = res.json()
-    assert "oauth_url" in data
+    assert res.status_code == 501
+    callback = client.get("/api/v1/auth/callback/google", params={"code": "abc", "state": "xyz"})
+    assert callback.status_code == 501
 
 
 def test_delete_account_erases_data(client):

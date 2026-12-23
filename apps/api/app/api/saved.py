@@ -3,11 +3,12 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select
+from sqlalchemy import Text, cast, func, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
 from app.core.db import get_db
+from app.core.sql_utils import json_array_contains
 from app.models import Conversation, Document, Message, SavedNote, User, utcnow
 from app.schemas import SavedNoteCreate, SavedNoteUpdate
 from app.serializers import saved_out
@@ -50,41 +51,39 @@ def list_saved(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
-    notes = list(
-        db.scalars(
-            select(SavedNote).where(SavedNote.user_id == user.id).order_by(SavedNote.created_at.desc())
-        ).all()
-    )
     all_tags: list[str] = []
     seen_tags: set[str] = set()
-    for n in notes:
-        for t in n.tags or []:
+    tag_rows = db.scalars(select(SavedNote.tags).where(SavedNote.user_id == user.id)).all()
+    for row_tags in tag_rows:
+        for t in row_tags or []:
             if t.lower() not in seen_tags:
                 seen_tags.add(t.lower())
                 all_tags.append(t)
 
-    filtered = notes
+    dialect = db.get_bind().dialect.name
+    stmt = select(SavedNote).where(SavedNote.user_id == user.id)
     if search and search.strip():
-        needle = search.strip().lower()
-        filtered = [
-            n
-            for n in filtered
-            if needle in (n.title or "").lower()
-            or needle in n.content.lower()
-            or any(needle in str(c.get("document_name", "")).lower() for c in (n.citations_json or []))
-        ]
+        needle = f"%{search.strip()}%"
+        stmt = stmt.where(
+            SavedNote.title.ilike(needle)
+            | SavedNote.content.ilike(needle)
+            | cast(SavedNote.citations_json, Text).ilike(needle)
+        )
     if tag and tag.strip():
-        want = tag.strip().lower()
-        filtered = [n for n in filtered if any(t.lower() == want for t in (n.tags or []))]
+        stmt = stmt.where(json_array_contains(SavedNote.tags, tag.strip(), dialect_name=dialect))
     if document_id:
-        filtered = [
-            n
-            for n in filtered
-            if any(c.get("document_id") == document_id for c in (n.citations_json or []))
-        ]
+        stmt = stmt.where(cast(SavedNote.citations_json, Text).ilike(f'%"{document_id}"%'))
+
+    total = int(db.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
+    notes = list(
+        db.scalars(
+            stmt.order_by(SavedNote.created_at.desc(), SavedNote.id.desc())
+            .limit(limit)
+            .offset(offset)
+        ).all()
+    )
     available = _available_docs(db, user.id)
-    total = len(filtered)
-    items = [saved_out(n, available_doc_ids=available) for n in filtered[offset : offset + limit]]
+    items = [saved_out(n, available_doc_ids=available) for n in notes]
     return {"items": items, "total": total, "limit": limit, "offset": offset, "tags": all_tags}
 
 

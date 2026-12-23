@@ -213,6 +213,91 @@ class OAuthRequest(BaseModel):
     code: str | None = None
 
 
+# ---------------------------------------------------------------- Admin
+
+
+Role = Literal["user", "moderator", "admin", "super_admin"]
+UserStatus = Literal["active", "suspended", "pending_verification", "deleted"]
+PlanTier = Literal["free", "pro", "enterprise"]
+
+
+class AdminUserCreate(BaseModel):
+    email: EmailStr
+    full_name: str = Field(min_length=2, max_length=100)
+    password: str | None = Field(default=None, min_length=8, max_length=128)
+    role: Role = "user"
+    plan_tier: PlanTier = "free"
+    storage_quota_bytes: int | None = Field(default=None, ge=0)
+    daily_chat_limit: int | None = Field(default=None, ge=0)
+    daily_quiz_limit: int | None = Field(default=None, ge=0)
+    max_file_mb_override: int | None = Field(default=None, ge=1, le=10000)
+    email_verified: bool = True
+    force_password_reset: bool = False
+
+    @field_validator("password")
+    @classmethod
+    def validate_optional_password(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _validate_password(value)
+
+    @field_validator("full_name")
+    @classmethod
+    def clean_admin_name(cls, value: str) -> str:
+        cleaned = " ".join(value.split())
+        if len(cleaned) < 2:
+            raise ValueError("Please enter a full name.")
+        return cleaned
+
+
+class AdminUserUpdate(BaseModel):
+    full_name: str | None = Field(default=None, min_length=2, max_length=100)
+    email: EmailStr | None = None
+    role: Role | None = None
+    plan_tier: PlanTier | None = None
+    storage_quota_bytes: int | None = Field(default=None, ge=0)
+    daily_chat_limit: int | None = Field(default=None, ge=0)
+    daily_quiz_limit: int | None = Field(default=None, ge=0)
+    max_file_mb_override: int | None = Field(default=None, ge=1, le=10000)
+    email_verified: bool | None = None
+    force_password_reset: bool | None = None
+
+    @field_validator("full_name")
+    @classmethod
+    def clean_admin_update_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = " ".join(value.split())
+        if len(cleaned) < 2:
+            raise ValueError("Please enter a full name.")
+        return cleaned
+
+
+class AdminSuspendRequest(BaseModel):
+    reason: str = Field(min_length=2, max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def clean_reason(cls, value: str) -> str:
+        return " ".join(value.split())
+
+
+class AdminDeleteUserRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=128)
+
+
+class AdminBulkActionRequest(BaseModel):
+    action: Literal["suspend", "activate", "change_plan", "adjust_quota", "soft_delete"]
+    user_ids: list[str] = Field(min_length=1, max_length=200)
+    reason: str | None = Field(default=None, max_length=500)
+    plan_tier: PlanTier | None = None
+    storage_quota_bytes: int | None = Field(default=None, ge=0)
+
+
+class AdminResetPasswordRequest(BaseModel):
+    force_reset: bool = False
+
+
 # ---------------------------------------------------------------- Quiz
 
 

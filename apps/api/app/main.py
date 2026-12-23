@@ -10,7 +10,19 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
-from app.api import auth, collections, conversations, dashboard, documents, me, saved, quiz
+from app.api import (
+    admin_system,
+    admin_users,
+    auth,
+    collections,
+    conversations,
+    dashboard,
+    documents,
+    me,
+    public_config,
+    saved,
+    quiz,
+)
 from app.core.config import get_settings
 from app.core.db import engine, init_db
 from app.core.middleware import SecurityMiddleware
@@ -172,6 +184,9 @@ def create_app() -> FastAPI:
     app.include_router(conversations.router, prefix=prefix)
     app.include_router(saved.router, prefix=prefix)
     app.include_router(quiz.router, prefix=prefix)
+    app.include_router(admin_users.router, prefix=prefix)
+    app.include_router(admin_system.router, prefix=prefix)
+    app.include_router(public_config.router, prefix=prefix)
     return app
 
 

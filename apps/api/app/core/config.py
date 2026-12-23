@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     frontend_url: str = "http://localhost:3000"
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
     log_level: str = "INFO"
+    maintenance_mode: bool = False
 
     # Auth / sessions
     secret_key: str = "dev-only-change-me-in-production-7f3b4c1e9a2d"
