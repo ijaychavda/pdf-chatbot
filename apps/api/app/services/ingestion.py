@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 from sqlalchemy import delete, select
@@ -10,7 +11,10 @@ from app.core.config import get_settings
 from app.core.db import session_scope
 from app.core.storage import get_storage
 from app.models import Document, DocumentChunk, IngestionJob, utcnow
+from app.services.document_insights import build_insights
 from app.services.embeddings import get_embedder
+from app.services.limits import increment_usage
+from app.services.parsers import parse_file
 from app.services.pdf_parser import (
     PdfError,
     PdfInvalidPassword,
@@ -18,7 +22,6 @@ from app.services.pdf_parser import (
     PdfParseError,
     PdfPasswordRequired,
     chunk_document,
-    parse_pdf,
 )
 
 logger = logging.getLogger(__name__)
@@ -26,14 +29,77 @@ logger = logging.getLogger(__name__)
 PROCESSING_STATUSES = ("queued", "parsing", "ocr", "indexing")
 
 
+class JobCanceled(Exception):
+    pass
+
+
+def _notify_document_event(user_id: str, event: str, payload: dict) -> None:
+    try:
+        from app.core.db import SessionLocal
+        from app.services.webhooks import dispatch_event
+
+        db = SessionLocal()
+        try:
+            dispatch_event(db, user_id=user_id, event=event, payload=payload)
+            db.commit()
+        finally:
+            db.close()
+    except Exception:
+        logger.debug("Document event dispatch skipped", exc_info=True)
+
+
 def _embedding_text(title: str, section: str | None, page: int, content: str) -> str:
     return f"[Document: {title} | Section: {section or 'General'} | Page: {page}]\n{content}"
+
+
+REDIS_QUEUE_KEY = "pdfchat:ingestion:queue"
 
 
 class IngestionManager:
     def __init__(self) -> None:
         self._executor: ThreadPoolExecutor | None = None
         self._lock = threading.Lock()
+        self._redis_thread: threading.Thread | None = None
+        self._redis_stop = threading.Event()
+        self._redis_warned = False
+
+    def _redis_client(self):
+        settings = get_settings()
+        if not settings.redis_url:
+            return None
+        try:
+            import redis  # type: ignore[import-not-found]
+
+            return redis.Redis.from_url(settings.redis_url, socket_connect_timeout=1.0, socket_timeout=5.0, decode_responses=True)
+        except Exception as exc:  # pragma: no cover - optional dependency
+            if not self._redis_warned:
+                logger.warning("Redis ingestion queue unavailable; falling back to thread pool: %s", exc)
+                self._redis_warned = True
+            return None
+
+    def _ensure_redis_worker(self, client) -> None:
+        with self._lock:
+            if self._redis_thread is not None and self._redis_thread.is_alive():
+                return
+            self._redis_stop.clear()
+
+            def worker() -> None:
+                while not self._redis_stop.is_set():
+                    try:
+                        item = client.blpop([REDIS_QUEUE_KEY], timeout=2)
+                    except Exception:
+                        time.sleep(1)
+                        continue
+                    if not item:
+                        continue
+                    job_id = str(item[1])
+                    try:
+                        self._run_job(job_id, None)
+                    except Exception:
+                        logger.exception("Redis ingestion worker failed for job %s", job_id)
+
+            self._redis_thread = threading.Thread(target=worker, name="pdf-ingest-redis", daemon=True)
+            self._redis_thread.start()
 
     def _get_executor(self) -> ThreadPoolExecutor:
         with self._lock:
@@ -83,6 +149,20 @@ class IngestionManager:
 
         if sync or settings.ingestion_mode.lower() == "inline":
             self._run_job(job_id, password)
+        elif settings.ingestion_mode.lower() == "redis" and password is None:
+            client = self._redis_client()
+            queued = False
+            if client is not None:
+                try:
+                    client.rpush(REDIS_QUEUE_KEY, job_id)
+                    self._ensure_redis_worker(client)
+                    queued = True
+                except Exception as exc:  # pragma: no cover - optional Redis
+                    logger.warning("Could not enqueue ingestion job in Redis; using thread pool: %s", exc)
+            if not queued:
+                future = self._get_executor().submit(self._run_job, job_id, password)
+                if wait:
+                    future.result()
         else:
             future = self._get_executor().submit(self._run_job, job_id, password)
             if wait:
@@ -103,10 +183,12 @@ class IngestionManager:
         return count
 
     def shutdown(self) -> None:
+        self._redis_stop.set()
         with self._lock:
             if self._executor is not None:
                 self._executor.shutdown(wait=False, cancel_futures=True)
                 self._executor = None
+            self._redis_thread = None
 
     def _run_job(self, job_id: str, password: str | None) -> None:
         with session_scope() as db:
@@ -114,13 +196,16 @@ class IngestionManager:
             doc = db.get(Document, job.document_id) if job else None
             if not job or not doc or doc.status == "deleted":
                 return
+            db.refresh(job)
+            if job.status == "canceled":
+                return
             job.status = "running"
             job.stage = "parsing"
             job.attempts += 1
             job.started_at = utcnow()
             doc.status = "parsing"
             doc.progress_pct = 5
-            doc.stage_message = "Reading PDF structure"
+            doc.stage_message = "Reading document structure"
             doc.error_message = None
             db.commit()
 
@@ -137,6 +222,9 @@ class IngestionManager:
                         "ocr": "Running OCR on scanned pages",
                         "indexing": "Generating embeddings",
                     }
+                    db.refresh(job)
+                    if job.status == "canceled":
+                        raise JobCanceled()
                     job.stage = stage
                     job.progress_pct = pct
                     doc.status = stage
@@ -144,7 +232,9 @@ class IngestionManager:
                     doc.stage_message = labels.get(stage, stage.title())
                     db.commit()
 
-                parsed = parse_pdf(data, password=password, progress_callback=progress)
+                parsed = parse_file(
+                    data, filename=doc.original_name, password=password, progress_callback=progress
+                )
                 if password:
                     doc.requires_password = False
                     doc.error_message = None
@@ -161,7 +251,11 @@ class IngestionManager:
 
                 chunks = chunk_document(parsed)
                 if not chunks:
-                    raise PdfParseError("No readable text could be extracted from this PDF.")
+                    raise PdfParseError("No readable text could be extracted from this document.")
+                insights = build_insights(chunks, title=title)
+                doc.summary_text = insights["summary_text"]
+                doc.insights_json = insights["insights_json"]
+                doc.starter_questions = insights["starter_questions"]
 
                 embedder = get_embedder()
                 texts = [
@@ -174,6 +268,9 @@ class IngestionManager:
                     vectors.extend(embedder.embed_documents(texts[start : start + batch_size]))
                     done = min(len(texts), start + batch_size)
                     pct = 60 + int(done / max(1, len(texts)) * 32)
+                    db.refresh(job)
+                    if job.status == "canceled":
+                        raise JobCanceled()
                     job.progress_pct = pct
                     doc.progress_pct = pct
                     doc.stage_message = f"Embedding passages {done}/{len(texts)}"
@@ -197,6 +294,9 @@ class IngestionManager:
                             embedding_model=embedder.model_id,
                         )
                     )
+                db.refresh(job)
+                if job.status == "canceled":
+                    raise JobCanceled()
                 now = utcnow()
                 doc.chunk_count = len(chunks)
                 doc.embedding_model = embedder.model_id
@@ -211,6 +311,23 @@ class IngestionManager:
                 job.progress_pct = 100
                 job.finished_at = now
                 job.error_log = None
+                increment_usage(db, user_id, ocr_pages=int(parsed.ocr_pages or 0))
+                db.commit()
+                _notify_document_event(
+                    user_id,
+                    "document.ready",
+                    {"document_id": document_id, "title": title, "status": "ready", "chunk_count": len(chunks)},
+                )
+            except JobCanceled:
+                now = utcnow()
+                doc.status = "failed"
+                doc.stage_message = "Canceled"
+                doc.error_message = "Indexing was canceled by an administrator."
+                doc.updated_at = now
+                job.status = "canceled"
+                job.stage = "canceled"
+                job.finished_at = now
+                job.error_log = "Canceled by administrator"
                 db.commit()
             except PdfPasswordRequired as exc:
                 self._fail(db, doc, job, str(exc), requires_password=True)
@@ -245,6 +362,17 @@ class IngestionManager:
         if job.progress_pct is not None and job.progress_pct < 10:
             job.progress_pct = 0
         db.commit()
+        try:
+            from app.services.email import send_ingestion_failure_email
+
+            send_ingestion_failure_email(user_email=None, document_title=doc.title, error=message)
+        except Exception:
+            logger.debug("Failure email skipped", exc_info=True)
+        _notify_document_event(
+            doc.user_id,
+            "document.failed",
+            {"document_id": doc.id, "title": doc.title, "status": "failed", "error": message},
+        )
 
 
 ingestion_manager = IngestionManager()

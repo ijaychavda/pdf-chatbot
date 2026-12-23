@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Download, Loader2, MessageSquarePlus, TriangleAlert } from "lucide-react";
+import { Download, Lightbulb, Loader2, MessageSquarePlus, Sparkles, TriangleAlert } from "lucide-react";
 import { api } from "@/lib/api";
 import { formatBytes, formatNumber, pluralize } from "@/lib/format";
 import type { DocumentOut } from "@/lib/types";
@@ -137,12 +137,69 @@ export function DocumentPreviewSheet({
           <span className="text-[13px] font-medium">Loading PDF…</span>
         </div>
       ) : (
-        <PdfViewer
-          key={doc.id}
-          documents={[{ id: doc.id, title: doc.title }]}
-          activeDocumentId={doc.id}
-          className="min-h-0 flex-1"
-        />
+        <div className="flex min-h-0 flex-1">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <PdfViewer
+              key={doc.id}
+              documents={[{ id: doc.id, title: doc.title }]}
+              activeDocumentId={doc.id}
+              className="min-h-0 flex-1"
+            />
+          </div>
+          {doc.summary_text || doc.starter_questions?.length ? (
+            <aside className="thin-scrollbar hidden w-[320px] shrink-0 overflow-y-auto border-l border-separator bg-surface p-4 lg:block">
+              <h3 className="flex items-center gap-1.5 text-[13px] font-semibold uppercase tracking-[0.05em] text-faint">
+                <Sparkles className="size-3.5 text-accent" /> Document insights
+              </h3>
+              {doc.summary_text ? (
+                <p className="mt-2.5 text-[13px] leading-relaxed text-secondary">{doc.summary_text}</p>
+              ) : null}
+              {doc.insights_json?.key_numbers?.length ? (
+                <div className="mt-4">
+                  <p className="text-[11.5px] font-semibold uppercase tracking-[0.05em] text-faint">Key figures</p>
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {doc.insights_json.key_numbers.slice(0, 8).map((value) => (
+                      <span key={value} className="rounded-full bg-fill px-2.5 py-1 text-[12px] font-medium text-secondary">{value}</span>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+              {doc.insights_json?.dates?.length ? (
+                <div className="mt-4">
+                  <p className="text-[11.5px] font-semibold uppercase tracking-[0.05em] text-faint">Dates</p>
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {doc.insights_json.dates.slice(0, 8).map((value) => (
+                      <span key={value} className="rounded-full bg-fill px-2.5 py-1 text-[12px] font-medium text-secondary">{value}</span>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+              {doc.starter_questions?.length ? (
+                <div className="mt-4">
+                  <p className="flex items-center gap-1 text-[11.5px] font-semibold uppercase tracking-[0.05em] text-faint">
+                    <Lightbulb className="size-3.5" /> Starter questions
+                  </p>
+                  <div className="mt-1.5 space-y-1.5">
+                    {doc.starter_questions.slice(0, 5).map((question) => (
+                      <button
+                        key={question}
+                        type="button"
+                        disabled={!ready}
+                        onClick={() => {
+                          router.push(`/chat?docs=${encodeURIComponent(doc.id)}&prompt=${encodeURIComponent(question)}`);
+                          onClose();
+                        }}
+                        className="press block w-full rounded-[11px] bg-fill/60 px-3 py-2 text-left text-[12.5px] leading-snug text-secondary transition-colors hover:bg-accent-soft hover:text-accent disabled:opacity-50"
+                      >
+                        {question}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+            </aside>
+          ) : null}
+        </div>
       )}
       {doc && !ready && !error ? (
         <div className="pointer-events-none absolute inset-x-0 top-[68px] z-20 flex justify-center px-4">

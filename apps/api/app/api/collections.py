@@ -22,6 +22,18 @@ def _get_collection(db: Session, user_id: str, collection_id: str) -> Collection
     return collection
 
 
+def _validate_parent(db: Session, user_id: str, parent_id: str | None, *, self_id: str | None = None) -> str | None:
+    cleaned = (parent_id or "").strip() or None
+    if not cleaned:
+        return None
+    if self_id and cleaned == self_id:
+        raise HTTPException(status_code=422, detail="A collection can't be its own parent.")
+    parent = db.get(Collection, cleaned)
+    if parent is None or parent.user_id != user_id:
+        raise HTTPException(status_code=404, detail="Parent collection not found.")
+    return cleaned
+
+
 def _ensure_unique_name(db: Session, user_id: str, name: str, *, exclude_id: str | None = None) -> None:
     stmt = select(Collection.id).where(Collection.user_id == user_id, func.lower(Collection.name) == name.lower())
     if exclude_id:
@@ -60,8 +72,15 @@ def create_collection(
     payload: CollectionCreate, db: Session = Depends(get_db), user: User = Depends(get_current_user)
 ) -> dict[str, Any]:
     _ensure_unique_name(db, user.id, payload.name)
+    parent_id = _validate_parent(db, user.id, payload.parent_id)
     collection = Collection(
-        user_id=user.id, name=payload.name, color=payload.color.upper(), icon=payload.icon or "folder"
+        user_id=user.id,
+        name=payload.name,
+        color=payload.color.upper(),
+        icon=payload.icon or "folder",
+        parent_id=parent_id,
+        is_smart=payload.is_smart,
+        smart_rules_json=payload.smart_rules_json,
     )
     db.add(collection)
     db.commit()
@@ -107,6 +126,12 @@ def update_collection(
         collection.color = payload.color.upper()
     if payload.icon is not None and "icon" in fields:
         collection.icon = payload.icon or "folder"
+    if "parent_id" in fields:
+        collection.parent_id = _validate_parent(db, user.id, payload.parent_id, self_id=collection.id)
+    if "is_smart" in fields and payload.is_smart is not None:
+        collection.is_smart = payload.is_smart
+    if "smart_rules_json" in fields:
+        collection.smart_rules_json = payload.smart_rules_json
     db.commit()
     db.refresh(collection)
     counts = db.execute(

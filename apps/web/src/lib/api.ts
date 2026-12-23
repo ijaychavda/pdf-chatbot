@@ -1,13 +1,24 @@
 import { createSSEParser } from "@/lib/sse";
 import type {
+  AdminDeckRow,
+  AdminDocumentRow,
+  AdminHealthDetail,
+  AdminJobRow,
+  AdminListResponse,
   AdminOverview,
+  AdminPromptTemplateRow,
   AdminSessionListResponse,
+  AdminShareRow,
   AdminUserDetail,
   AdminUserListResponse,
   AdminUserRow,
+  AdminWorkspaceRow,
+  AnnouncementRow,
+  ApiKeyOut,
   AuditLogListResponse,
   AuthProviders,
   CollectionOut,
+  CompareMatrix,
   ConversationCard,
   ConversationDetail,
   ConversationListResponse,
@@ -15,23 +26,42 @@ import type {
   DocumentListResponse,
   DocumentOut,
   DoneEvent,
+  FeatureFlagRow,
+  Flashcard,
+  FlashcardDeck,
+  FlashcardStats,
   HealthOut,
   ImpersonationInfo,
+  MfaStatus,
+  PlanRow,
   Preferences,
+  PromptTemplate,
   PublicConfig,
+  PublicShareResponse,
   QuizAttemptOut,
   QuizConfig,
   QuizHistoryResponse,
   QuizResult,
   QuizStats,
+  RagPlaygroundResponse,
   SavedListResponse,
   SavedNote,
   ScopeMode,
+  SearchResponse,
+  ShareLinkOut,
   SourcesEvent,
   StreamErrorEvent,
+  StudyAnalytics,
+  SystemSettingRow,
   UploadResponse,
   User,
   UserSessionOut,
+  WebhookDeliveryOut,
+  WebhookOut,
+  WorkspaceDetail,
+  WorkspaceInvite,
+  WorkspaceMember,
+  WorkspaceOut,
 } from "@/lib/types";
 
 export const API_BASE = "/backend/api/v1";
@@ -361,21 +391,61 @@ export interface StreamCallbacks {
   onError?: (data: StreamErrorEvent) => void;
 }
 
+export interface ComparePayload {
+  document_ids: string[];
+  criteria?: string[];
+}
+
+export interface FlashcardDeckPayload {
+  title: string;
+  description?: string | null;
+  document_id?: string | null;
+}
+
+export interface AdminContentListParams {
+  search?: string;
+  status?: string;
+  owner_id?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface AdminJobListParams {
+  status?: string;
+  stage?: string;
+  owner_id?: string;
+  document_id?: string;
+  search?: string;
+  limit?: number;
+  offset?: number;
+}
+
 /* ------------------------------------------------------------------ api surface */
 
 export const api = {
   auth: {
     providers: () => request<AuthProviders>("/auth/providers"),
-    login: (payload: { email: string; password: string; remember: boolean }) =>
+    login: (payload: { email: string; password: string; remember: boolean; mfa_code?: string; recovery_code?: string }) =>
       request<{ user: User; csrf_token: string }>("/auth/login", {
         method: "POST",
         body: payload,
         skipAuthRetry: true,
       }),
-    register: (payload: { full_name: string; email: string; password: string; remember?: boolean }) =>
-      request<{ user: User; csrf_token: string }>("/auth/register", {
+    register: (payload: { full_name: string; email: string; password: string; remember?: boolean; invite_token?: string }) =>
+      request<{ user: User; csrf_token: string; verify_token?: string; verify_url?: string }>("/auth/register", {
         method: "POST",
         body: payload,
+        skipAuthRetry: true,
+      }),
+    requestEmailVerification: () =>
+      request<{ message: string; email_verified: boolean; verify_token?: string; verify_url?: string }>(
+        "/auth/verify-email/request",
+        { method: "POST" },
+      ),
+    verifyEmail: (token: string) =>
+      request<{ message: string; email_verified: boolean }>("/auth/verify-email", {
+        method: "POST",
+        body: { token },
         skipAuthRetry: true,
       }),
     logout: () => request<{ ok: boolean }>("/auth/logout", { method: "POST", skipAuthRetry: true }),
@@ -436,6 +506,21 @@ export const api = {
     remove: (id: string) => request<{ ok: boolean }>(`/documents/${id}`, { method: "DELETE" }),
     fileUrl: (id: string, download = false) =>
       `${API_BASE}/documents/${id}/file${download ? "?download=1" : ""}`,
+    importUrl: (url: string, collectionId?: string | null) =>
+      request<{ document: DocumentOut; duplicate?: boolean }>("/documents/import-url", {
+        method: "POST",
+        body: { url, collection_id: collectionId },
+      }),
+    bulk: (payload: { document_ids: string[]; collection_id?: string | null; add_tags?: string[]; remove_tags?: string[]; reindex?: boolean }) =>
+      request<{ updated: number }>("/documents/bulk", { method: "POST", body: payload }),
+    bulkZip: (files: File[], collectionId?: string | null) => {
+      const form = new FormData();
+      for (const file of files) form.append("file", file, file.name);
+      if (collectionId) form.append("collection_id", collectionId);
+      return request<UploadResponse>("/documents/bulk-zip", { method: "POST", formData: form });
+    },
+    versions: (id: string) =>
+      request<{ items: DocumentOut[] }>(`/documents/${id}/versions`),
   },
 
   collections: {
@@ -480,12 +565,14 @@ export const api = {
   },
 
   saved: {
-    list: (params: SavedListParams = {}) => request<SavedListResponse>(`/saved${toQuery({ ...params })}`),
-    create: (payload: { message_id?: string; title?: string; content?: string; tags?: string[] }) =>
+    list: (params: SavedListParams & { folder?: string } = {}) => request<SavedListResponse>(`/saved${toQuery({ ...params })}`),
+    create: (payload: { message_id?: string; title?: string; content?: string; tags?: string[]; folder?: string | null; citations?: unknown[] }) =>
       request<{ note: SavedNote; duplicate: boolean }>("/saved", { method: "POST", body: payload }),
-    update: (id: string, payload: { title?: string; tags?: string[] }) =>
+    update: (id: string, payload: { title?: string; tags?: string[]; content?: string; folder?: string | null; citations?: unknown[] }) =>
       request<{ note: SavedNote }>(`/saved/${id}`, { method: "PATCH", body: payload }),
     remove: (id: string) => request<{ ok: boolean }>(`/saved/${id}`, { method: "DELETE" }),
+    export: (id: string, format: "md" | "pdf" | "anki") =>
+      requestBlob(`/saved/${id}/export?format=${format}`),
   },
 
   quiz: {
@@ -499,6 +586,113 @@ export const api = {
       request<QuizHistoryResponse>(`/quiz/history${toQuery({ ...params })}`),
     stats: () => request<QuizStats>("/quiz/stats"),
     remove: (attemptId: string) => request<void>(`/quiz/${attemptId}`, { method: "DELETE" }),
+    saveProgress: (attemptId: string, payload: { answers?: Record<string, string>; deadline_at?: string | null }) =>
+      request<QuizAttemptOut>(`/quiz/${attemptId}/progress`, { method: "PATCH", body: payload }),
+    generateWeakAreas: () => request<QuizAttemptOut>("/quiz/weak-areas", { method: "POST" }),
+    studyAnalytics: () => request<StudyAnalytics>("/quiz/study-analytics"),
+  },
+
+  prompts: {
+    list: () => request<{ items: PromptTemplate[] }>("/prompts"),
+  },
+
+  compare: {
+    run: (payload: ComparePayload) => request<CompareMatrix>("/compare", { method: "POST", body: payload }),
+    export: (payload: ComparePayload & { format: "md" | "csv" | "pdf" }) =>
+      requestBlob("/compare/export", { method: "POST", body: payload }),
+  },
+
+  search: {
+    global: (params: { q: string; scope?: "all" | "docs" | "chats" | "notes" | "quizzes"; limit?: number }) =>
+      request<SearchResponse>(`/search${toQuery({ ...params })}`),
+  },
+
+  flashcards: {
+    decks: () => request<{ decks: FlashcardDeck[] }>("/flashcards/decks"),
+    createDeck: (payload: FlashcardDeckPayload) =>
+      request<{ deck: FlashcardDeck }>("/flashcards/decks", { method: "POST", body: payload }),
+    updateDeck: (id: string, payload: { title?: string; description?: string | null }) =>
+      request<{ deck: FlashcardDeck }>(`/flashcards/decks/${id}`, { method: "PATCH", body: payload }),
+    deleteDeck: (id: string) => request<{ ok: boolean }>(`/flashcards/decks/${id}`, { method: "DELETE" }),
+    generate: (deckId: string, payload: { source: "document" | "saved_note" | "quiz_mistakes"; source_id: string; limit?: number }) =>
+      request<{ deck: FlashcardDeck; created: number }>(`/flashcards/decks/${deckId}/generate`, {
+        method: "POST",
+        body: payload,
+      }),
+    cards: (deckId: string, params: { due?: boolean; limit?: number } = {}) =>
+      request<{ deck: FlashcardDeck; cards: Flashcard[] }>(`/flashcards/decks/${deckId}/cards${toQuery({ ...params })}`),
+    createCard: (deckId: string, payload: { front: string; back: string; document_id?: string | null; page_number?: number | null; snippet?: string | null }) =>
+      request<{ card: Flashcard }>(`/flashcards/decks/${deckId}/cards`, { method: "POST", body: payload }),
+    updateCard: (cardId: string, payload: { front?: string; back?: string }) =>
+      request<{ card: Flashcard }>(`/flashcards/cards/${cardId}`, { method: "PATCH", body: payload }),
+    deleteCard: (cardId: string) => request<{ ok: boolean }>(`/flashcards/cards/${cardId}`, { method: "DELETE" }),
+    review: (cardId: string, quality: number) =>
+      request<{ card: Flashcard }>(`/flashcards/cards/${cardId}/review`, { method: "POST", body: { quality } }),
+    due: (limit = 50) => request<{ cards: Flashcard[] }>(`/flashcards/due${toQuery({ limit })}`),
+    stats: () => request<FlashcardStats>("/flashcards/stats"),
+    exportDeck: (deckId: string) => requestBlob(`/flashcards/decks/${deckId}/export`),
+  },
+
+  shares: {
+    list: () => request<{ items: ShareLinkOut[] }>("/shares"),
+    create: (payload: { resource_type: "conversation" | "saved_note" | "quiz" | "document" | "collection"; resource_id: string; password?: string; expires_in_days?: number }) =>
+      request<{ share: ShareLinkOut }>("/shares", { method: "POST", body: payload }),
+    revoke: (id: string) => request<{ ok: boolean }>(`/shares/${id}`, { method: "DELETE" }),
+  },
+
+  workspaces: {
+    list: () => request<{ items: WorkspaceOut[] }>("/workspaces"),
+    create: (name: string) => request<{ workspace: WorkspaceOut }>("/workspaces", { method: "POST", body: { name } }),
+    get: (id: string) => request<WorkspaceDetail>(`/workspaces/${id}`),
+    update: (id: string, payload: { name?: string }) =>
+      request<{ workspace: WorkspaceOut }>(`/workspaces/${id}`, { method: "PATCH", body: payload }),
+    remove: (id: string) => request<{ ok: boolean }>(`/workspaces/${id}`, { method: "DELETE" }),
+    addMember: (id: string, payload: { email: string; role: "editor" | "viewer" }) =>
+      request<{ member: WorkspaceMember }>(`/workspaces/${id}/members`, { method: "POST", body: payload }),
+    updateMember: (id: string, userId: string, role: "editor" | "viewer") =>
+      request<{ member: WorkspaceMember }>(`/workspaces/${id}/members/${userId}`, { method: "PATCH", body: { role } }),
+    removeMember: (id: string, userId: string) =>
+      request<{ ok: boolean }>(`/workspaces/${id}/members/${userId}`, { method: "DELETE" }),
+    invite: (id: string, payload: { email: string; role: "editor" | "viewer"; expires_in_days?: number }) =>
+      request<{ invite: WorkspaceInvite; token: string }>(`/workspaces/${id}/invites`, { method: "POST", body: payload }),
+    revokeInvite: (id: string, inviteId: string) =>
+      request<{ ok: boolean }>(`/workspaces/${id}/invites/${inviteId}`, { method: "DELETE" }),
+    pendingInvites: () => request<{ items: WorkspaceInvite[] }>("/workspaces/invites"),
+    acceptInvite: (token: string) =>
+      request<{ workspace: WorkspaceOut }>("/workspaces/invites/accept", { method: "POST", body: { token } }),
+    attachDocument: (id: string, documentId: string) =>
+      request<{ ok: boolean }>(`/workspaces/${id}/documents/${documentId}`, { method: "POST" }),
+    detachDocument: (id: string, documentId: string) =>
+      request<{ ok: boolean }>(`/workspaces/${id}/documents/${documentId}`, { method: "DELETE" }),
+  },
+
+  developer: {
+    apiKeys: () => request<{ items: ApiKeyOut[] }>("/developer/api-keys"),
+    createApiKey: (payload: { name: string; scopes?: string[]; expires_in_days?: number | null }) =>
+      request<{ api_key: ApiKeyOut; key: string; secret: string }>("/developer/api-keys", { method: "POST", body: payload }),
+    revokeApiKey: (id: string) => request<{ ok: boolean }>(`/developer/api-keys/${id}`, { method: "DELETE" }),
+    webhooks: () => request<{ items: WebhookOut[]; available_events: string[] }>("/developer/webhooks"),
+    createWebhook: (payload: { url: string; events: string[]; is_active?: boolean }) =>
+      request<{ webhook: WebhookOut; secret: string }>("/developer/webhooks", { method: "POST", body: payload }),
+    updateWebhook: (id: string, payload: { url?: string; events?: string[]; is_active?: boolean }) =>
+      request<{ webhook: WebhookOut }>(`/developer/webhooks/${id}`, { method: "PATCH", body: payload }),
+    deleteWebhook: (id: string) => request<{ ok: boolean }>(`/developer/webhooks/${id}`, { method: "DELETE" }),
+    deliveries: (id: string) => request<{ items: WebhookDeliveryOut[] }>(`/developer/webhooks/${id}/deliveries`),
+    testWebhook: (id: string) =>
+      request<{ delivery: { id: string; event: string; status_code: number | null; success: boolean; attempts: number; response_excerpt: string | null } }>(
+        `/developer/webhooks/${id}/test`,
+        { method: "POST" },
+      ),
+  },
+
+  mfa: {
+    status: () => request<MfaStatus>("/mfa/status"),
+    setup: () => request<{ secret: string; otpauth_url: string; recovery_codes: string[] }>("/mfa/setup", { method: "POST" }),
+    enable: (code: string) => request<{ enabled: boolean }>("/mfa/enable", { method: "POST", body: { code } }),
+    disable: (payload: { password?: string; code?: string; recovery_code?: string }) =>
+      request<{ enabled: boolean }>("/mfa/disable", { method: "POST", body: payload }),
+    regenerateRecoveryCodes: (payload: { password?: string; code?: string }) =>
+      request<{ recovery_codes: string[] }>("/mfa/recovery-codes", { method: "POST", body: payload }),
   },
 
   config: {
@@ -574,8 +768,129 @@ export const api = {
           method: "DELETE",
         }),
     },
+    content: {
+      documents: (params: AdminContentListParams = {}) =>
+        request<AdminListResponse<AdminDocumentRow>>(`/admin/documents${toQuery({ ...params })}`),
+      document: (id: string) => request<{ document: AdminDocumentRow }>(`/admin/documents/${id}`),
+      updateDocument: (id: string, payload: { title?: string; collection_id?: string | null; tags?: string[] }) =>
+        request<{ document: AdminDocumentRow }>(`/admin/documents/${id}`, { method: "PATCH", body: payload }),
+      reindexDocument: (id: string) =>
+        request<{ document: AdminDocumentRow }>(`/admin/documents/${id}/reindex`, { method: "POST" }),
+      deleteDocument: (id: string, mode: "soft" | "hard" = "soft") =>
+        request<{ ok: boolean }>(`/admin/documents/${id}${toQuery({ mode })}`, { method: "DELETE" }),
+      collections: (params: AdminContentListParams = {}) =>
+        request<AdminListResponse<CollectionOut & { owner?: { id: string; email: string; full_name: string } }>>(
+          `/admin/collections${toQuery({ ...params })}`,
+        ),
+      deleteCollection: (id: string) =>
+        request<{ ok: boolean }>(`/admin/collections/${id}`, { method: "DELETE" }),
+      conversations: (params: AdminContentListParams = {}) =>
+        request<AdminListResponse<ConversationCard & { owner?: { id: string; email: string; full_name: string } }>>(
+          `/admin/conversations${toQuery({ ...params })}`,
+        ),
+      deleteConversation: (id: string) =>
+        request<{ ok: boolean }>(`/admin/conversations/${id}`, { method: "DELETE" }),
+      saved: (params: AdminContentListParams = {}) =>
+        request<AdminListResponse<SavedNote & { owner?: { id: string; email: string; full_name: string } }>>(
+          `/admin/saved${toQuery({ ...params })}`,
+        ),
+      deleteSaved: (id: string) => request<{ ok: boolean }>(`/admin/saved/${id}`, { method: "DELETE" }),
+      quizzes: (params: AdminContentListParams = {}) =>
+        request<AdminListResponse<{ id: string; title: string; owner: { id: string; email: string; full_name: string } | null; status: string; score: number; total: number; percentage: number; started_at: string | null }>>(
+          `/admin/quizzes${toQuery({ ...params })}`,
+        ),
+      deleteQuiz: (id: string) => request<{ ok: boolean }>(`/admin/quizzes/${id}`, { method: "DELETE" }),
+    },
+    jobs: {
+      list: (params: AdminJobListParams = {}) => request<AdminListResponse<AdminJobRow>>(`/admin/jobs${toQuery({ ...params })}`),
+      retry: (id: string) => request<{ ok: boolean; job_id: string }>(`/admin/jobs/${id}/retry`, { method: "POST" }),
+      retryFailed: () => request<{ ok: boolean; queued: number }>("/admin/jobs/retry-failed", { method: "POST" }),
+      cancel: (id: string) => request<{ ok: boolean; status: string }>(`/admin/jobs/${id}/cancel`, { method: "POST" }),
+      cleanup: (olderThanDays = 30) =>
+        request<{ ok: boolean; deleted: number }>(`/admin/jobs/cleanup?older_than_days=${olderThanDays}`, { method: "DELETE" }),
+      orphans: () => request<{ orphan_files: Array<{ key: string; size_bytes: number }>; missing_files: Array<{ document_id: string; title: string; storage_key: string }>; orphan_count: number; missing_count: number; total_orphan_bytes: number }>("/admin/storage/orphans"),
+      cleanupStorage: (keys: string[], password: string) =>
+        request<{ ok: boolean; deleted: string[]; skipped: string[]; deleted_count: number }>("/admin/storage/cleanup", {
+          method: "POST",
+          body: { keys, password },
+        }),
+    },
+    ai: {
+      settings: () => request<{ items: SystemSettingRow[] }>("/admin/settings"),
+      updateSettings: (values: Record<string, unknown>) =>
+        request<{ items: SystemSettingRow[]; updated: string[] }>("/admin/settings", { method: "PATCH", body: { values } }),
+      testConnection: (kind: "llm" | "embedding" | "ocr") =>
+        request<{ ok: boolean; message: string; detail?: string }>("/admin/settings/test-connection", { method: "POST", body: { kind } }),
+      playground: (payload: { query: string; document_ids?: string[]; user_id?: string | null; top_n?: number }) =>
+        request<RagPlaygroundResponse>("/admin/rag/playground", { method: "POST", body: payload }),
+      feedback: (params: { kind?: string; status?: string; limit?: number; offset?: number } = {}) =>
+        request<AdminListResponse<{ message_id: string; conversation_id: string; user: { id: string; email: string; full_name: string }; content: string; feedback: number | null; low_confidence: boolean; created_at: string | null; review_status: string; admin_note: string | null }>>(
+          `/admin/feedback${toQuery({ ...params })}`,
+        ),
+      updateFeedback: (messageId: string, payload: { status: "open" | "reviewed" | "resolved"; admin_note?: string | null }) =>
+        request<{ message_id: string; status: string; admin_note: string | null; updated_at: string | null }>(
+          `/admin/feedback/${messageId}`,
+          { method: "PATCH", body: payload },
+        ),
+      promptTemplates: () => request<{ items: AdminPromptTemplateRow[] }>("/admin/prompt-templates"),
+      createPromptTemplate: (payload: { slug: string; title: string; category: string; body: string; is_global?: boolean; is_active?: boolean }) =>
+        request<{ template: AdminPromptTemplateRow }>("/admin/prompt-templates", { method: "POST", body: payload }),
+      updatePromptTemplate: (id: string, payload: Partial<{ slug: string; title: string; category: string; body: string; is_global: boolean; is_active: boolean }>) =>
+        request<{ template: AdminPromptTemplateRow }>(`/admin/prompt-templates/${id}`, { method: "PATCH", body: payload }),
+      deletePromptTemplate: (id: string) =>
+        request<{ ok: boolean }>(`/admin/prompt-templates/${id}`, { method: "DELETE" }),
+      timeseries: (metric = "messages", range: "7d" | "30d" | "90d" = "7d") =>
+        request<{ metric: string; range: string; points: Array<{ date: string; value: number }> }>(
+          `/admin/analytics/timeseries?metric=${metric}&range=${range}`,
+        ),
+      topUsers: (metric = "messages", range: "7d" | "30d" | "90d" = "30d", limit = 10) =>
+        request<{ metric: string; range: string; items: Array<{ user: { id: string; email: string; full_name: string; role: string }; value: number }> }>(
+          `/admin/analytics/top-users?metric=${metric}&range=${range}&limit=${limit}`,
+        ),
+      healthDetail: () => request<AdminHealthDetail>("/admin/system/health-detail"),
+    },
+    plans: {
+      list: () => request<{ items: PlanRow[] }>("/admin/plans"),
+      create: (payload: Record<string, unknown>) => request<{ plan: PlanRow }>("/admin/plans", { method: "POST", body: payload }),
+      update: (id: string, payload: Record<string, unknown>) =>
+        request<{ plan: PlanRow }>(`/admin/plans/${id}`, { method: "PATCH", body: payload }),
+      remove: (id: string) => request<{ ok: boolean }>(`/admin/plans/${id}`, { method: "DELETE" }),
+    },
+    featureFlags: {
+      list: () => request<{ items: FeatureFlagRow[] }>("/admin/feature-flags"),
+      create: (payload: { key: string; name: string; description?: string | null; enabled?: boolean; rollout_pct?: number; allowed_roles?: string[] }) =>
+        request<{ flag: FeatureFlagRow }>("/admin/feature-flags", { method: "POST", body: payload }),
+      update: (key: string, payload: Partial<{ name: string; description: string | null; enabled: boolean; rollout_pct: number; allowed_roles: string[] }>) =>
+        request<{ flag: FeatureFlagRow }>(`/admin/feature-flags/${key}`, { method: "PATCH", body: payload }),
+      remove: (key: string) => request<{ ok: boolean }>(`/admin/feature-flags/${key}`, { method: "DELETE" }),
+    },
+    announcements: {
+      list: () => request<{ items: AnnouncementRow[] }>("/admin/announcements"),
+      create: (payload: { title: string; body: string; severity?: "info" | "warning" | "critical"; starts_at?: string | null; ends_at?: string | null; target_role?: string | null; is_active?: boolean }) =>
+        request<{ announcement: AnnouncementRow }>("/admin/announcements", { method: "POST", body: payload }),
+      update: (id: string, payload: Partial<{ title: string; body: string; severity: "info" | "warning" | "critical"; starts_at: string | null; ends_at: string | null; target_role: string | null; is_active: boolean }>) =>
+        request<{ announcement: AnnouncementRow }>(`/admin/announcements/${id}`, { method: "PATCH", body: payload }),
+      remove: (id: string) => request<{ ok: boolean }>(`/admin/announcements/${id}`, { method: "DELETE" }),
+    },
+    platform: {
+      shares: () => request<AdminListResponse<AdminShareRow>>("/admin/shares"),
+      revokeShare: (id: string) => request<{ ok: boolean }>(`/admin/shares/${id}`, { method: "DELETE" }),
+      decks: () => request<AdminListResponse<AdminDeckRow>>("/admin/flashcards/decks"),
+      deleteDeck: (id: string) => request<{ ok: boolean }>(`/admin/flashcards/decks/${id}`, { method: "DELETE" }),
+      workspaces: () => request<AdminListResponse<AdminWorkspaceRow>>("/admin/workspaces"),
+      updateWorkspace: (id: string, payload: { name?: string; is_suspended?: boolean }) =>
+        request<{ workspace: AdminWorkspaceRow }>(`/admin/workspaces/${id}`, { method: "PATCH", body: payload }),
+      deleteWorkspace: (id: string) => request<{ ok: boolean }>(`/admin/workspaces/${id}`, { method: "DELETE" }),
+    },
   },
 };
+
+export async function fetchPublicShare(token: string, password?: string): Promise<PublicShareResponse> {
+  const qs = password ? `?password=${encodeURIComponent(password)}` : "";
+  const res = await fetch(`${API_BASE}/share/${encodeURIComponent(token)}${qs}`, { cache: "no-store" });
+  if (!res.ok) throw await parseErrorResponse(res);
+  return (await res.json()) as PublicShareResponse;
+}
 
 export async function fetchHealth(): Promise<HealthOut> {
   const res = await fetch(`${BACKEND_BASE}/health`, { cache: "no-store" });

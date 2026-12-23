@@ -78,6 +78,17 @@ export interface DocumentOut {
   tags: string[];
   chunk_count: number;
   embedding_model: string | null;
+  version: number;
+  parent_document_id: string | null;
+  is_latest: boolean;
+  summary_text: string | null;
+  insights_json: {
+    key_numbers?: string[];
+    dates?: string[];
+    entities?: string[];
+  };
+  starter_questions: string[];
+  workspace_id: string | null;
   file_url: string;
   created_at: string | null;
   updated_at: string | null;
@@ -162,6 +173,7 @@ export interface Citation {
   snippet: string;
   score?: number;
   source_available?: boolean;
+  bbox_json?: { page_width?: number; page_height?: number; bbox?: number[]; boxes?: number[][]; rects?: number[][]; [key: string]: unknown } | null;
 }
 
 export type MessageRole = "user" | "assistant" | "system";
@@ -178,6 +190,7 @@ export interface Message {
   feedback: 1 | -1 | null;
   low_confidence: boolean;
   suggested_followups: string[];
+  grounding?: GroundingInfo | null;
   created_at: string | null;
   citations: Citation[];
   saved_note_id: string | null;
@@ -201,8 +214,20 @@ export interface SavedNote {
   content: string;
   citations: Citation[];
   tags: string[];
+  folder: string | null;
   created_at: string | null;
   updated_at: string | null;
+}
+
+export interface GroundingInfo {
+  dense_score: number;
+  keyword_score: number;
+  coverage: number;
+  keyword_hit: boolean;
+  sufficient_evidence: boolean;
+  evidence_confidence: number;
+  sources_considered: number;
+  refusal: boolean;
 }
 
 export interface SavedListResponse {
@@ -297,6 +322,7 @@ export interface DoneEvent {
   usage?: { prompt_tokens: number; output_tokens: number };
   model_name?: string;
   low_confidence?: boolean;
+  grounding?: GroundingInfo | null;
 }
 
 export interface StreamErrorEvent {
@@ -383,6 +409,8 @@ export interface QuizAttemptOut {
   started_at: string | null;
   completed_at: string | null;
   created_at: string | null;
+  deadline_at?: string | null;
+  saved_answers?: Record<string, string>;
   result: QuizResult | null;
 }
 
@@ -564,4 +592,385 @@ export interface PublicConfig {
     severity: "info" | "warning" | "critical";
   }>;
   feature_flags: Record<string, boolean>;
+}
+
+/* ------------------------------------------------------------------ Platform features */
+
+export interface CompareDocument {
+  id: string;
+  title: string;
+  original_name: string;
+  page_count: number | null;
+}
+
+export interface CompareCell {
+  document_id: string;
+  found: boolean;
+  text: string;
+  citation: Citation | null;
+}
+
+export interface CompareRow {
+  criterion: string;
+  cells: CompareCell[];
+}
+
+export interface CompareMatrix {
+  documents: CompareDocument[];
+  criteria: string[];
+  rows: CompareRow[];
+  generated_at: string | null;
+}
+
+export interface SearchResultItem {
+  kind: "doc" | "chat" | "note" | "quiz";
+  id: string;
+  title: string;
+  subtitle: string;
+  snippet: string;
+  document_id?: string;
+  page_number?: number;
+  conversation_id?: string;
+  message_id?: string;
+  note_id?: string;
+  quiz_id?: string;
+  created_at: string | null;
+  jump_url: string;
+}
+
+export interface SearchResponse {
+  query: string;
+  scope: string;
+  items: SearchResultItem[];
+  total: number;
+}
+
+export interface PromptTemplate {
+  id?: string;
+  slug: string;
+  title: string;
+  category: string;
+  body: string;
+  builtin?: boolean;
+}
+
+export interface FlashcardDeck {
+  id: string;
+  title: string;
+  description: string | null;
+  document_id: string | null;
+  card_count: number;
+  due_count: number;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface Flashcard {
+  id: string;
+  deck_id: string;
+  front: string;
+  back: string;
+  document_id: string | null;
+  page_number: number | null;
+  snippet: string | null;
+  interval_days: number;
+  ease_factor: number;
+  repetitions: number;
+  next_review_at: string | null;
+  last_reviewed_at: string | null;
+  due: boolean;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface FlashcardStats {
+  total_cards: number;
+  due_cards: number;
+  reviewed_today: number;
+  reviews_this_week: number;
+  mature_cards: number;
+  average_ease: number;
+}
+
+export interface StudyAnalytics {
+  quizzes_taken: number;
+  trendline: Array<{
+    id: string;
+    title: string;
+    percentage: number;
+    score: number;
+    total: number;
+    completed_at: string | null;
+  }>;
+  topic_mastery: Array<{ topic: string; correct: number; total: number; accuracy: number }>;
+  weekly_streak_days: number;
+}
+
+export interface ShareLinkOut {
+  id: string;
+  resource_type: "conversation" | "saved_note" | "quiz" | "document" | "collection";
+  resource_id: string | null;
+  has_password: boolean;
+  expires_at: string | null;
+  revoked_at: string | null;
+  view_count: number;
+  created_at: string | null;
+  active: boolean;
+  token?: string;
+  url?: string;
+}
+
+export interface PublicShareResponse {
+  resource: {
+    type: string;
+    [key: string]: unknown;
+  };
+  view_count: number;
+  expires_at: string | null;
+  shared_at: string | null;
+}
+
+export interface WorkspaceOut {
+  id: string;
+  name: string;
+  slug: string;
+  owner_id: string;
+  storage_quota_bytes: number;
+  is_suspended: boolean;
+  role: string;
+  member_count: number;
+  document_count: number;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface WorkspaceMember {
+  user_id: string;
+  email: string;
+  full_name: string;
+  role: string;
+  created_at: string | null;
+}
+
+export interface WorkspaceInvite {
+  id: string;
+  workspace_id: string;
+  email: string;
+  role: string;
+  expires_at: string | null;
+  accepted_at: string | null;
+  created_at: string | null;
+  pending: boolean;
+  workspace_name?: string;
+}
+
+export interface WorkspaceDetail {
+  workspace: WorkspaceOut;
+  members: WorkspaceMember[];
+  invites: WorkspaceInvite[];
+  documents: Array<{ id: string; title: string; status: string; page_count: number | null; owner_id: string; created_at: string | null }>;
+}
+
+export interface ApiKeyOut {
+  id: string;
+  name: string;
+  prefix: string;
+  scopes: string[];
+  expires_at: string | null;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  created_at: string | null;
+  active: boolean;
+}
+
+export interface WebhookOut {
+  id: string;
+  url: string;
+  events: string[];
+  is_active: boolean;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface WebhookDeliveryOut {
+  id: string;
+  event: string;
+  status_code: number | null;
+  response_excerpt: string | null;
+  attempts: number;
+  success: boolean;
+  payload: unknown;
+  created_at: string | null;
+}
+
+export interface MfaStatus {
+  enabled: boolean;
+  pending_setup: boolean;
+  required: boolean;
+  remaining_recovery_codes: number;
+}
+
+/* ------------------------------------------------------------------ Admin extended */
+
+export interface AdminDocumentRow extends DocumentOut {
+  owner: { id: string; email: string; full_name: string; role: string } | null;
+  owner_id: string;
+}
+
+export interface AdminListResponse<T> extends PaginationMeta {
+  items: T[];
+}
+
+export interface AdminJobRow {
+  id: string;
+  document_id: string;
+  document_title: string | null;
+  document_original_name: string | null;
+  document_status: string | null;
+  owner: { id: string; email: string; full_name: string } | null;
+  owner_id: string;
+  stage: string;
+  status: string;
+  attempts: number;
+  progress_pct: number;
+  error_log: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  created_at: string | null;
+  duration_ms: number | null;
+}
+
+export interface SystemSettingRow {
+  key: string;
+  value: unknown;
+  masked_value?: string | null;
+  is_secret: boolean;
+  category: string;
+  updated_by: string | null;
+  updated_at: string | null;
+  source?: string;
+}
+
+export interface PlanRow {
+  id: string;
+  slug: string;
+  name: string;
+  storage_quota_bytes: number;
+  max_file_mb: number;
+  max_pages: number;
+  daily_chat_limit: number;
+  daily_quiz_limit: number;
+  features_json: Record<string, unknown>;
+  is_active: boolean;
+  sort_order: number;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface FeatureFlagRow {
+  key: string;
+  name: string;
+  description: string | null;
+  enabled: boolean;
+  rollout_pct: number;
+  allowed_roles: string[];
+  updated_by: string | null;
+  updated_at: string | null;
+}
+
+export interface AnnouncementRow {
+  id: string;
+  title: string;
+  body: string;
+  severity: "info" | "warning" | "critical";
+  starts_at: string | null;
+  ends_at: string | null;
+  target_role: string | null;
+  is_active: boolean;
+  created_by: string | null;
+  created_at: string | null;
+}
+
+export interface AdminPromptTemplateRow {
+  id: string;
+  slug: string;
+  title: string;
+  category: string;
+  body: string;
+  is_global: boolean;
+  is_active: boolean;
+  updated_by: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface RagPlaygroundResponse {
+  query: string;
+  sufficient_evidence: boolean;
+  refusal: boolean;
+  best_dense: number;
+  best_keyword: number;
+  best_coverage: number;
+  keyword_hit: boolean;
+  terms: string[];
+  refusal_decision: "answer" | "refuse";
+  results: Array<{
+    chunk_id: string;
+    document_id: string;
+    document_name: string;
+    page: number;
+    section: string | null;
+    snippet: string;
+    dense_score: number;
+    keyword_score: number;
+    rrf_score: number;
+    coverage: number;
+    score: number;
+    rerank_score: number | null;
+  }>;
+}
+
+export interface AdminHealthDetail {
+  db: { engine: string; size_bytes: number; counts: Record<string, number> };
+  embeddings: { active_model: string; mode: string; stale_chunks: number; stale_documents: number; needs_reindex: boolean };
+  storage: { backend: string; healthy: boolean; info: string; used_bytes: number; quota_bytes: number; file_count: number };
+  system: { version: string; environment: string; llm_enabled: boolean; embedding_mode: string; ocr_enabled: boolean };
+  diagnostics: Record<string, unknown>;
+}
+
+export interface AdminShareRow {
+  id: string;
+  resource_type: string;
+  resource_id: string | null;
+  owner: { id: string; email: string; full_name: string };
+  has_password: boolean;
+  expires_at: string | null;
+  revoked_at: string | null;
+  view_count: number;
+  created_at: string | null;
+  active: boolean;
+}
+
+export interface AdminDeckRow {
+  id: string;
+  title: string;
+  description: string | null;
+  document_id: string | null;
+  owner: { id: string; email: string; full_name: string };
+  card_count: number;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface AdminWorkspaceRow {
+  id: string;
+  name: string;
+  slug: string;
+  owner_id: string;
+  is_suspended: boolean;
+  member_count: number;
+  document_count: number;
+  pending_invites: number;
+  created_at: string | null;
+  updated_at: string | null;
 }

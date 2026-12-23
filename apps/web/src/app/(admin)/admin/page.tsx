@@ -68,18 +68,21 @@ export default function AdminOverviewPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedLog, setSelectedLog] = useState<AuditLogOut | null>(null);
+  const [usage, setUsage] = useState<Array<{ date: string; value: number }>>([]);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
-    const [overviewRes, usersRes, logsRes] = await Promise.allSettled([
+    const [overviewRes, usersRes, logsRes, usageRes] = await Promise.allSettled([
       api.admin.overview(),
       api.admin.users.list({ limit: 5, sort: "created_desc" }),
       api.admin.auditLogs.list({ limit: 6 }),
+      api.admin.ai.timeseries("messages", "7d"),
     ]);
     if (overviewRes.status === "fulfilled") setOverview(overviewRes.value);
     if (usersRes.status === "fulfilled") setRecentUsers(usersRes.value.items);
     if (logsRes.status === "fulfilled") setLogs(logsRes.value.items);
+    if (usageRes.status === "fulfilled") setUsage(usageRes.value.points);
     if (overviewRes.status === "rejected") setError(errorMessage(overviewRes.reason));
     setLoading(false);
   }, []);
@@ -319,6 +322,38 @@ export default function AdminOverviewPage() {
           </div>
         </Panel>
       </div>
+
+      <Panel
+        className="mt-4"
+        title="7-day message volume"
+        subtitle="Daily chat messages across all users"
+        action={
+          <Link href="/admin/ai" className="text-[12.5px] font-semibold text-accent hover:underline">
+            Open analytics
+          </Link>
+        }
+      >
+        {usage.length === 0 ? (
+          <Skeleton className="h-24 w-full" />
+        ) : (
+          <div className="flex h-28 items-end gap-2">
+            {usage.map((point) => {
+              const max = Math.max(1, ...usage.map((item) => item.value));
+              return (
+                <div key={point.date} className="group flex min-w-0 flex-1 flex-col items-center justify-end gap-1">
+                  <span className="text-[10px] font-semibold tabular text-muted opacity-0 group-hover:opacity-100">{point.value}</span>
+                  <div
+                    className="w-full max-w-[44px] rounded-t-[6px] bg-accent/80 transition-colors group-hover:bg-accent"
+                    style={{ height: `${Math.max(4, (point.value / max) * 100)}%` }}
+                    title={`${point.date}: ${point.value}`}
+                  />
+                  <span className="text-[10px] text-faint">{point.date.slice(5)}</span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </Panel>
 
       {/* Recent activity */}
       <div className="mt-4 grid grid-cols-1 gap-3 xl:grid-cols-2 xl:gap-4">

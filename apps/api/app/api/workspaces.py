@@ -1,0 +1,467 @@
+from __future__ import annotations
+
+import re
+import uuid
+from datetime import timedelta
+from typing import Any, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.api.deps import get_current_user
+from app.core.db import get_db
+from app.core.security import generate_token, hash_token
+from app.models import (
+    Document,
+    User,
+    Workspace,
+    WorkspaceInvite,
+    WorkspaceMember,
+    utcnow,
+)
+from app.serializers import iso
+
+router = APIRouter(prefix="/workspaces", tags=["workspaces"])
+
+WorkspaceRole = Literal["editor", "viewer", "owner", "admin"]
+
+
+class WorkspaceCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+
+
+class WorkspaceUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=160)
+
+
+class MemberAdd(BaseModel):
+    email: str = Field(min_length=3, max_length=320)
+    role: Literal["editor", "viewer"] = "viewer"
+
+
+class MemberUpdate(BaseModel):
+    role: Literal["editor", "viewer"]
+
+
+class InviteCreate(BaseModel):
+    email: str = Field(min_length=3, max_length=320)
+    role: Literal["editor", "viewer"] = "viewer"
+    expires_in_days: int = Field(default=7, ge=1, le=60)
+
+
+class InviteAccept(BaseModel):
+    token: str = Field(min_length=8, max_length=200)
+
+
+def _unique_slug(db: Session, name: str) -> str:
+    base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:64] or "workspace"
+    candidate = base
+    for _ in range(5):
+        if db.scalar(select(Workspace.id).where(Workspace.slug == candidate)) is None:
+            return candidate
+        candidate = f"{base}-{uuid.uuid4().hex[:6]}"
+    return f"{base}-{uuid.uuid4().hex[:10]}"
+
+
+def _member_count(db: Session, workspace_id: str) -> int:
+    return int(
+        db.scalar(select(func.count(WorkspaceMember.user_id)).where(WorkspaceMember.workspace_id == workspace_id))
+        or 0
+    )
+
+
+def _doc_count(db: Session, workspace_id: str) -> int:
+    return int(
+        db.scalar(select(func.count(Document.id)).where(Document.workspace_id == workspace_id)) or 0
+    )
+
+
+def _workspace_out(db: Session, ws: Workspace, role: str) -> dict[str, Any]:
+    return {
+        "id": ws.id,
+        "name": ws.name,
+        "slug": ws.slug,
+        "owner_id": ws.owner_id,
+        "storage_quota_bytes": ws.storage_quota_bytes,
+        "is_suspended": ws.is_suspended,
+        "role": role,
+        "member_count": _member_count(db, ws.id),
+        "document_count": _doc_count(db, ws.id),
+        "created_at": iso(ws.created_at),
+        "updated_at": iso(ws.updated_at),
+    }
+
+
+def _get_workspace(db: Session, workspace_id: str) -> Workspace:
+    ws = db.get(Workspace, workspace_id)
+    if ws is None:
+        raise HTTPException(status_code=404, detail="Workspace not found.")
+    return ws
+
+
+def _membership(db: Session, workspace_id: str, user_id: str) -> WorkspaceMember | None:
+    return db.get(WorkspaceMember, {"workspace_id": workspace_id, "user_id": user_id})
+
+
+def _require_member(db: Session, workspace_id: str, user: User) -> tuple[Workspace, WorkspaceMember]:
+    ws = _get_workspace(db, workspace_id)
+    member = _membership(db, ws.id, user.id)
+    if member is None:
+        raise HTTPException(status_code=404, detail="Workspace not found.")
+    if ws.is_suspended:
+        raise HTTPException(status_code=403, detail="This workspace is suspended.")
+    return ws, member
+
+
+def _require_role(db: Session, workspace_id: str, user: User, roles: set[str]) -> tuple[Workspace, WorkspaceMember]:
+    ws, member = _require_member(db, workspace_id, user)
+    effective = "owner" if ws.owner_id == user.id else member.role
+    if effective not in roles:
+        raise HTTPException(status_code=403, detail="You do not have permission to perform this action.")
+    return ws, member
+
+
+def _invite_out(invite: WorkspaceInvite) -> dict[str, Any]:
+    return {
+        "id": invite.id,
+        "workspace_id": invite.workspace_id,
+        "email": invite.email,
+        "role": invite.role,
+        "expires_at": iso(invite.expires_at),
+        "accepted_at": iso(invite.accepted_at),
+        "created_at": iso(invite.created_at),
+        "pending": invite.accepted_at is None and (invite.expires_at is None or invite.expires_at > utcnow()),
+    }
+
+
+@router.get("")
+def list_workspaces(
+    db: Session = Depends(get_db), user: User = Depends(get_current_user)
+) -> dict[str, Any]:
+    rows = db.execute(
+        select(Workspace, WorkspaceMember.role)
+        .join(WorkspaceMember, WorkspaceMember.workspace_id == Workspace.id)
+        .where(WorkspaceMember.user_id == user.id)
+        .order_by(Workspace.created_at.desc())
+    ).all()
+    return {"items": [_workspace_out(db, ws, "owner" if ws.owner_id == user.id else role) for ws, role in rows]}
+
+
+@router.post("", status_code=status.HTTP_201_CREATED)
+def create_workspace(
+    payload: WorkspaceCreate,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    name = " ".join(payload.name.split())
+    if not name:
+        raise HTTPException(status_code=422, detail="Workspace name is required.")
+    ws = Workspace(name=name[:160], slug=_unique_slug(db, name), owner_id=user.id)
+    db.add(ws)
+    db.flush()
+    db.add(WorkspaceMember(workspace_id=ws.id, user_id=user.id, role="owner"))
+    db.commit()
+    db.refresh(ws)
+    return {"workspace": _workspace_out(db, ws, "owner")}
+
+
+@router.get("/invites")
+def my_pending_invites(
+    db: Session = Depends(get_db), user: User = Depends(get_current_user)
+) -> dict[str, Any]:
+    now = utcnow()
+    invites = db.scalars(
+        select(WorkspaceInvite)
+        .where(
+            func.lower(WorkspaceInvite.email) == user.email.lower(),
+            WorkspaceInvite.accepted_at.is_(None),
+        )
+        .order_by(WorkspaceInvite.created_at.desc())
+    ).all()
+    items = []
+    for invite in invites:
+        if invite.expires_at is not None and invite.expires_at <= now:
+            continue
+        ws = db.get(Workspace, invite.workspace_id)
+        if ws is None:
+            continue
+        items.append({**_invite_out(invite), "workspace_name": ws.name, "workspace_slug": ws.slug})
+    return {"items": items}
+
+
+@router.post("/invites/accept")
+def accept_invite(
+    payload: InviteAccept,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    invite = db.scalar(
+        select(WorkspaceInvite).where(WorkspaceInvite.token_hash == hash_token(payload.token))
+    )
+    if invite is None:
+        raise HTTPException(status_code=404, detail="Invite not found.")
+    if invite.accepted_at is not None:
+        raise HTTPException(status_code=409, detail="This invite has already been accepted.")
+    if invite.expires_at is not None and invite.expires_at <= utcnow():
+        raise HTTPException(status_code=410, detail="This invite has expired.")
+    if invite.email.lower() != user.email.lower():
+        raise HTTPException(status_code=403, detail="This invite was sent to a different email address.")
+    ws = _get_workspace(db, invite.workspace_id)
+    if ws.is_suspended:
+        raise HTTPException(status_code=403, detail="This workspace is suspended.")
+    member = _membership(db, ws.id, user.id)
+    if member is None:
+        db.add(WorkspaceMember(workspace_id=ws.id, user_id=user.id, role=invite.role))
+    elif member.role != "owner":
+        member.role = invite.role
+    invite.accepted_at = utcnow()
+    db.commit()
+    return {"workspace": _workspace_out(db, ws, "owner" if ws.owner_id == user.id else (member.role if member else invite.role))}
+
+
+@router.get("/{workspace_id}")
+def get_workspace(
+    workspace_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    ws, member = _require_member(db, workspace_id, user)
+    role = "owner" if ws.owner_id == user.id else member.role
+    members = db.execute(
+        select(WorkspaceMember, User)
+        .join(User, User.id == WorkspaceMember.user_id)
+        .where(WorkspaceMember.workspace_id == ws.id)
+        .order_by(WorkspaceMember.created_at.asc())
+    ).all()
+    now = utcnow()
+    invites = db.scalars(
+        select(WorkspaceInvite)
+        .where(WorkspaceInvite.workspace_id == ws.id, WorkspaceInvite.accepted_at.is_(None))
+        .order_by(WorkspaceInvite.created_at.desc())
+    ).all()
+    docs = db.scalars(
+        select(Document)
+        .where(Document.workspace_id == ws.id)
+        .order_by(Document.created_at.desc())
+        .limit(200)
+    ).all()
+    return {
+        "workspace": _workspace_out(db, ws, role),
+        "members": [
+            {
+                "user_id": m.user_id,
+                "email": u.email,
+                "full_name": u.full_name,
+                "role": "owner" if u.id == ws.owner_id else m.role,
+                "created_at": iso(m.created_at),
+            }
+            for m, u in members
+        ],
+        "invites": [
+            _invite_out(i) for i in invites if i.expires_at is None or i.expires_at > now
+        ],
+        "documents": [
+            {
+                "id": d.id,
+                "title": d.title,
+                "status": d.status,
+                "page_count": d.page_count,
+                "owner_id": d.user_id,
+                "created_at": iso(d.created_at),
+            }
+            for d in docs
+        ],
+    }
+
+
+@router.patch("/{workspace_id}")
+def update_workspace(
+    workspace_id: str,
+    payload: WorkspaceUpdate,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    ws, _member = _require_role(db, workspace_id, user, {"owner"})
+    if payload.name is not None:
+        name = " ".join(payload.name.split())
+        if not name:
+            raise HTTPException(status_code=422, detail="Workspace name is required.")
+        ws.name = name[:160]
+    ws.updated_at = utcnow()
+    db.commit()
+    db.refresh(ws)
+    return {"workspace": _workspace_out(db, ws, "owner")}
+
+
+@router.delete("/{workspace_id}")
+def delete_workspace(
+    workspace_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    ws, _member = _require_role(db, workspace_id, user, {"owner"})
+    if ws.owner_id != user.id:
+        raise HTTPException(status_code=403, detail="Only the workspace owner can delete it.")
+    db.delete(ws)
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/{workspace_id}/members", status_code=status.HTTP_201_CREATED)
+def add_member(
+    workspace_id: str,
+    payload: MemberAdd,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    ws, _member = _require_role(db, workspace_id, user, {"owner"})
+    target = db.scalar(select(User).where(func.lower(User.email) == payload.email.strip().lower()))
+    if target is None:
+        raise HTTPException(status_code=404, detail="No user with that email exists. Send an invite instead.")
+    if target.status != "active":
+        raise HTTPException(status_code=409, detail="That user account is not active.")
+    existing = _membership(db, ws.id, target.id)
+    if existing is not None:
+        if target.id == ws.owner_id:
+            raise HTTPException(status_code=409, detail="The workspace owner is already a member.")
+        existing.role = payload.role
+        db.commit()
+        return {"member": {"user_id": target.id, "email": target.email, "full_name": target.full_name, "role": payload.role}}
+    member = WorkspaceMember(workspace_id=ws.id, user_id=target.id, role=payload.role)
+    db.add(member)
+    db.commit()
+    return {"member": {"user_id": target.id, "email": target.email, "full_name": target.full_name, "role": member.role}}
+
+
+@router.patch("/{workspace_id}/members/{user_id}")
+def update_member(
+    workspace_id: str,
+    user_id: str,
+    payload: MemberUpdate,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    ws, _member = _require_role(db, workspace_id, user, {"owner"})
+    member = _membership(db, ws.id, user_id)
+    if member is None:
+        raise HTTPException(status_code=404, detail="Workspace member not found.")
+    if user_id == ws.owner_id:
+        raise HTTPException(status_code=409, detail="The workspace owner role cannot be changed.")
+    member.role = payload.role
+    db.commit()
+    target = db.get(User, user_id)
+    return {
+        "member": {
+            "user_id": user_id,
+            "email": target.email if target else None,
+            "full_name": target.full_name if target else None,
+            "role": member.role,
+        }
+    }
+
+
+@router.delete("/{workspace_id}/members/{user_id}")
+def remove_member(
+    workspace_id: str,
+    user_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    ws = _get_workspace(db, workspace_id)
+    member = _membership(db, ws.id, user.id)
+    if member is None:
+        raise HTTPException(status_code=404, detail="Workspace not found.")
+    if ws.owner_id == user_id:
+        raise HTTPException(status_code=409, detail="The workspace owner cannot be removed.")
+    is_owner = ws.owner_id == user.id
+    if not is_owner and user_id != user.id:
+        raise HTTPException(status_code=403, detail="Only the workspace owner can remove members.")
+    target = _membership(db, ws.id, user_id)
+    if target is None:
+        raise HTTPException(status_code=404, detail="Workspace member not found.")
+    db.delete(target)
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/{workspace_id}/invites", status_code=status.HTTP_201_CREATED)
+def create_invite(
+    workspace_id: str,
+    payload: InviteCreate,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    ws, _member = _require_role(db, workspace_id, user, {"owner"})
+    email = payload.email.strip().lower()
+    if "@" not in email:
+        raise HTTPException(status_code=422, detail="Enter a valid email address.")
+    existing_user = db.scalar(select(User).where(func.lower(User.email) == email))
+    if existing_user is not None and _membership(db, ws.id, existing_user.id) is not None:
+        raise HTTPException(status_code=409, detail="That user is already a workspace member.")
+    token = generate_token(32)
+    invite = WorkspaceInvite(
+        workspace_id=ws.id,
+        email=email,
+        role=payload.role,
+        token_hash=hash_token(token),
+        invited_by=user.id,
+        expires_at=utcnow() + timedelta(days=payload.expires_in_days),
+    )
+    db.add(invite)
+    db.commit()
+    db.refresh(invite)
+    return {"invite": _invite_out(invite), "token": token}
+
+
+@router.delete("/{workspace_id}/invites/{invite_id}")
+def revoke_invite(
+    workspace_id: str,
+    invite_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    ws, _member = _require_role(db, workspace_id, user, {"owner"})
+    invite = db.get(WorkspaceInvite, invite_id)
+    if invite is None or invite.workspace_id != ws.id:
+        raise HTTPException(status_code=404, detail="Workspace invite not found.")
+    db.delete(invite)
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/{workspace_id}/documents/{document_id}")
+def attach_document(
+    workspace_id: str,
+    document_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    ws, _member = _require_role(db, workspace_id, user, {"owner", "editor"})
+    doc = db.get(Document, document_id)
+    if doc is None or doc.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    doc.workspace_id = ws.id
+    doc.updated_at = utcnow()
+    db.commit()
+    return {"ok": True, "workspace_id": ws.id, "document_id": doc.id}
+
+
+@router.delete("/{workspace_id}/documents/{document_id}")
+def detach_document(
+    workspace_id: str,
+    document_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    ws, _member = _require_role(db, workspace_id, user, {"owner", "editor"})
+    doc = db.get(Document, document_id)
+    if doc is None or doc.workspace_id != ws.id:
+        raise HTTPException(status_code=404, detail="Document not found in this workspace.")
+    if doc.user_id != user.id and ws.owner_id != user.id:
+        raise HTTPException(status_code=403, detail="You cannot detach another member's document.")
+    doc.workspace_id = None
+    doc.updated_at = utcnow()
+    db.commit()
+    return {"ok": True}

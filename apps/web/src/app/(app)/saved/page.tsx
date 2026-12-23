@@ -17,6 +17,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Share2,
   Tag,
   Trash2,
   X,
@@ -126,10 +127,12 @@ function EditNoteDialog({
   note: SavedNote | null;
   open: boolean;
   onClose: () => void;
-  onSubmit: (payload: { title: string; tags: string[] }) => Promise<void>;
+  onSubmit: (payload: { title: string; tags: string[]; content: string; folder: string | null }) => Promise<void>;
 }) {
   const [title, setTitle] = useState("");
   const [tagsInput, setTagsInput] = useState("");
+  const [content, setContent] = useState("");
+  const [folder, setFolder] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -137,6 +140,8 @@ function EditNoteDialog({
     if (open && note) {
       setTitle(note.title);
       setTagsInput(note.tags.join(", "));
+      setContent(note.content);
+      setFolder(note.folder || "");
       setError(null);
       setBusy(false);
     }
@@ -150,10 +155,14 @@ function EditNoteDialog({
       setError("Please give this saved answer a title.");
       return;
     }
+    if (!content.trim()) {
+      setError("Note content cannot be empty.");
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
-      await onSubmit({ title: cleaned, tags: previewTags });
+      await onSubmit({ title: cleaned, tags: previewTags, content: content.trim(), folder: folder.trim() || null });
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -199,6 +208,33 @@ function EditNoteDialog({
             maxLength={240}
             autoComplete="off"
           />
+        </div>
+        <div>
+          <label htmlFor="saved-folder" className="mb-1.5 block text-[13px] font-medium text-muted">
+            Folder <span className="font-normal text-faint">(optional)</span>
+          </label>
+          <input
+            id="saved-folder"
+            className="input-base"
+            value={folder}
+            onChange={(event) => setFolder(event.target.value)}
+            placeholder="e.g. Contracts"
+            maxLength={120}
+            autoComplete="off"
+          />
+        </div>
+        <div>
+          <label htmlFor="saved-content" className="mb-1.5 block text-[13px] font-medium text-muted">
+            Note content
+          </label>
+          <textarea
+            id="saved-content"
+            className="input-base min-h-[180px] w-full resize-y font-mono text-[13px] leading-relaxed"
+            value={content}
+            onChange={(event) => setContent(event.target.value)}
+            placeholder="Write or edit your note in Markdown…"
+          />
+          <p className="mt-1.5 text-[12px] text-faint">Markdown is supported. Citations stay attached to this note.</p>
         </div>
         <div>
           <label htmlFor="saved-tags" className="mb-1.5 block text-[13px] font-medium text-muted">
@@ -357,8 +393,38 @@ export default function SavedPage() {
     triggerBlobDownload(blob, `${slugify(note.title)}.md`);
   }, []);
 
+  const handleExportFormat = useCallback(
+    async (note: SavedNote, format: "md" | "pdf" | "anki") => {
+      try {
+        const { blob, filename } = await api.saved.export(note.id, format);
+        triggerBlobDownload(blob, filename || `${slugify(note.title)}.${format === "anki" ? "csv" : format}`);
+      } catch (err) {
+        toast.error("Export failed", errorMessage(err));
+      }
+    },
+    [toast],
+  );
+
+  const handleShareNote = useCallback(
+    async (note: SavedNote) => {
+      try {
+        const res = await api.shares.create({ resource_type: "saved_note", resource_id: note.id });
+        const url = `${window.location.origin}${res.share.url || `/share/${res.share.token}`}`;
+        try {
+          await navigator.clipboard?.writeText(url);
+          toast.success("Share link copied", url);
+        } catch {
+          toast.success("Share link created", url);
+        }
+      } catch (err) {
+        toast.error("Couldn't create share link", errorMessage(err));
+      }
+    },
+    [toast],
+  );
+
   const handleEditSubmit = useCallback(
-    async (payload: { title: string; tags: string[] }) => {
+    async (payload: { title: string; tags: string[]; content: string; folder: string | null }) => {
       if (!editTarget) return;
       try {
         const res = await api.saved.update(editTarget.id, payload);
@@ -393,12 +459,23 @@ export default function SavedPage() {
   }, []);
 
   const menuFor = (note: SavedNote): MenuItemDef[] => [
-    { label: "Edit title & tags", icon: PencilLine, onClick: () => setEditTarget(note) },
+    { label: "Edit note", icon: PencilLine, onClick: () => setEditTarget(note) },
     { label: "Copy answer", icon: Copy, onClick: () => void handleCopy(note) },
+    { label: "Create share link", icon: Share2, onClick: () => void handleShareNote(note) },
     {
       label: "Export as Markdown",
       icon: Download,
       onClick: () => handleExport(note),
+    },
+    {
+      label: "Export as PDF",
+      icon: Download,
+      onClick: () => void handleExportFormat(note, "pdf"),
+    },
+    {
+      label: "Export for Anki (CSV)",
+      icon: Download,
+      onClick: () => void handleExportFormat(note, "anki"),
     },
     ...(note.conversation_id
       ? [

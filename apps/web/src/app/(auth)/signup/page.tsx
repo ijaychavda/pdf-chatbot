@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useAuth } from "@/components/providers/auth-provider";
 import { useToast } from "@/components/providers/toast-provider";
 import {
@@ -18,6 +18,7 @@ import {
 import { BrandMark } from "@/components/ui/brand";
 import { Button } from "@/components/ui/button";
 import { isValidEmail, passwordMeetsPolicy } from "@/lib/auth";
+import { api } from "@/lib/api";
 import { errorMessage, firstName } from "@/lib/format";
 
 interface FieldErrors {
@@ -39,6 +40,19 @@ export default function SignupPage() {
   const [errors, setErrors] = useState<FieldErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [inviteToken, setInviteToken] = useState<string | null>(null);
+  const [closed, setClosed] = useState(false);
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      setInviteToken(params.get("invite"));
+    }
+    api.config
+      .public()
+      .then((cfg) => setClosed(!cfg.signup_open && !window.location.search.includes("invite=")))
+      .catch(() => {});
+  }, []);
 
   const validate = (): FieldErrors => {
     const next: FieldErrors = {};
@@ -60,7 +74,7 @@ export default function SignupPage() {
     setBusy(true);
     setFormError(null);
     try {
-      const user = await register(name, email, password);
+      const user = await register(name, email, password, inviteToken ? { invite_token: inviteToken } : undefined);
       toast.success(`Welcome to PDFChat, ${firstName(user.full_name)}`, "Upload your first PDF to start chatting.");
       router.replace("/dashboard");
     } catch (error) {
@@ -81,6 +95,17 @@ export default function SignupPage() {
 
       <OAuthButtons disabled={busy} />
       <OrDivider label="or sign up with email" />
+
+      {closed ? (
+        <div className="mb-4 rounded-[14px] border border-warning/25 bg-warning-soft px-3.5 py-3 text-[13px] font-medium leading-snug text-secondary">
+          Registration is currently closed on this deployment. If you received an invite link, open it to continue.
+        </div>
+      ) : null}
+      {inviteToken ? (
+        <div className="mb-4 rounded-[14px] border border-success/25 bg-success-soft px-3.5 py-2.5 text-[12.5px] font-medium text-success">
+          You&apos;re signing up with a workspace invite. Use the email address the invite was sent to.
+        </div>
+      ) : null}
 
       <form onSubmit={onSubmit} className="space-y-4" noValidate>
         <FormError message={formError} />

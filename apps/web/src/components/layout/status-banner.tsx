@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { Loader2, ShieldAlert, Wrench } from "lucide-react";
+import { Loader2, Megaphone, ShieldAlert, Wrench, X } from "lucide-react";
 import { api } from "@/lib/api";
 import { errorMessage } from "@/lib/format";
 import type { PublicConfig } from "@/lib/types";
@@ -19,6 +19,7 @@ export function StatusBanner() {
   const router = useRouter();
   const [config, setConfig] = useState<PublicConfig | null>(null);
   const [stopping, setStopping] = useState(false);
+  const [dismissed, setDismissed] = useState<string[]>([]);
 
   useEffect(() => {
     let cancelled = false;
@@ -44,7 +45,46 @@ export function StatusBanner() {
     return () => root.classList.remove("status-banner-active");
   }, [active]);
 
-  if (!active) return null;
+  const announcementList = (config?.announcements || []).filter((item) => {
+    if (dismissed.includes(item.id)) return false;
+    if (!user) return false;
+    const targetRole = (item as { target_role?: string | null }).target_role;
+    return !targetRole || targetRole === user.role;
+  });
+
+  if (!active) {
+    if (announcementList.length === 0) return null;
+    const severityStyle = {
+      info: "border-accent/25 bg-surface text-primary",
+      warning: "border-warning/30 bg-warning-soft text-secondary",
+      critical: "border-danger/30 bg-danger-soft text-danger",
+    } as const;
+    return (
+      <div className="pointer-events-none fixed bottom-4 right-4 z-[120] flex w-[min(360px,calc(100vw-32px))] flex-col gap-2">
+        {announcementList.slice(0, 2).map((item) => (
+          <div
+            key={item.id}
+            role="status"
+            className={`pointer-events-auto flex items-start gap-2.5 rounded-[16px] border px-3.5 py-3 shadow-float backdrop-blur-xl dark:border-white/10 ${severityStyle[item.severity] || severityStyle.info}`}
+          >
+            <Megaphone className="mt-0.5 size-4 shrink-0" />
+            <div className="min-w-0 flex-1">
+              <p className="text-[13px] font-semibold">{item.title}</p>
+              <p className="mt-0.5 text-[12px] leading-snug opacity-90">{item.body}</p>
+            </div>
+            <button
+              type="button"
+              aria-label="Dismiss announcement"
+              onClick={() => setDismissed((prev) => [...prev, item.id])}
+              className="press grid size-6 shrink-0 place-items-center rounded-full opacity-60 hover:bg-black/5 hover:opacity-100"
+            >
+              <X className="size-3.5" />
+            </button>
+          </div>
+        ))}
+      </div>
+    );
+  }
 
   const handleStop = async () => {
     if (stopping) return;

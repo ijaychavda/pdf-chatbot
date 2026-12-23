@@ -802,6 +802,132 @@ def _allocate_counts(total: int, question_type: str) -> dict[str, int]:
     return {"mcq": mcq, "true_false": tf, "short_answer": sa}
 
 
+def generate_llm_questions(
+    chunks: Sequence[SourceChunk],
+    *,
+    question_count: int = 4,
+    difficulty: str = "medium",
+    question_type: str = "mcq",
+    llm: Any = None,
+) -> list[dict[str, Any]]:
+    """Optional LLM-generated conceptual questions with strict parsing, citation validation,
+    and extractive fallback handled by the caller when this returns an empty list."""
+    import json as _json
+
+    if llm is None or not chunks:
+        return []
+    source_blocks = []
+    for idx, chunk in enumerate(chunks[:8], start=1):
+        body = (chunk.content or "")[:900]
+        source_blocks.append(
+            f"[{idx}] Document: {chunk.document_title} | Page: {chunk.page_number} | "
+            f"Section: {chunk.section_title or 'General'}\n{body}"
+        )
+    want_type = question_type if question_type != "mixed" else "mixed (mcq, true_false, short_answer)"
+    prompt = (
+        "Create grounded study questions from the SOURCES below. Strict JSON only: an array of objects with "
+        'keys: question, question_type ("mcq"|"true_false"|"short_answer"), difficulty '
+        '("easy"|"medium"|"hard"), options (for mcq: exactly {"A":"..","B":"..","C":"..","D":".."}), '
+        'correct_answer (for mcq: "A"|"B"|"C"|"D"; for true_false: true|false; for short_answer: short text), '
+        "explanation, topic, source_index (1-based source number). Every question must be answerable ONLY "
+        "from the cited source. Do not include markdown fences.\n\n"
+        f"Question type: {want_type}. Difficulty: {difficulty}. Count: {question_count}.\n\n"
+        "SOURCES:\n" + "\n\n".join(source_blocks)
+    )
+    try:
+        raw = llm.complete(
+            [
+                {"role": "system", "content": "Return only valid JSON arrays."},
+                {"role": "user", "content": prompt},
+            ],
+            temperature=0.3,
+            max_tokens=1800,
+        )
+    except Exception:
+        return []
+    text = (raw or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```[a-zA-Z]*\s*", "", text)
+        text = re.sub(r"```\s*$", "", text).strip()
+    start, end = text.find("["), text.rfind("]")
+    if start < 0 or end <= start:
+        return []
+    try:
+        items = _json.loads(text[start : end + 1])
+    except Exception:
+        return []
+    if not isinstance(items, list):
+        return []
+    out: list[dict[str, Any]] = []
+    from app.services.text import content_terms
+
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        qtext = str(item.get("question") or "").strip()
+        if len(qtext) < 8:
+            continue
+        qtype = str(item.get("question_type") or "mcq").lower()
+        if qtype not in {"mcq", "true_false", "short_answer"}:
+            qtype = "mcq"
+        try:
+            source_index = int(item.get("source_index") or 0)
+        except Exception:
+            source_index = 0
+        if not (1 <= source_index <= len(chunks)):
+            continue
+        source = chunks[source_index - 1]
+        correct = item.get("correct_answer")
+        # Citation validation: the question + answer must share vocabulary with the cited chunk.
+        probe = qtext + " " + str(correct or "") + " " + str(item.get("explanation") or "")
+        if not (content_terms(probe) & content_terms(source.content)):
+            continue
+        difficulty_value = str(item.get("difficulty") or difficulty).lower()
+        if difficulty_value not in {"easy", "medium", "hard"}:
+            difficulty_value = difficulty
+        topic = str(item.get("topic") or _title_topic(source.section_title, source.document_title))[:80]
+        q = _base_question(
+            qtype,
+            qtext,
+            difficulty_value,
+            source.document_title,
+            source.page_number,
+            source.section_title or "General",
+            topic,
+            str(item.get("explanation") or f"Source: {_source_label(source.document_title, source.page_number, source.section_title or 'General')}")[:600],
+        )
+        if qtype == "mcq":
+            options_raw = item.get("options")
+            if not isinstance(options_raw, dict):
+                continue
+            options = {}
+            for label in ("A", "B", "C", "D"):
+                value = str(options_raw.get(label) or options_raw.get(label.lower()) or "").strip()
+                if value:
+                    options[label] = value[:300]
+            if len(options) != 4:
+                continue
+            correct_label = str(correct or "A").strip().upper()
+            if correct_label not in options:
+                continue
+            labels = list(options.keys())
+            q["options"] = options
+            q["correct_answer_index"] = labels.index(correct_label)
+            q["answer_text"] = options[correct_label]
+        elif qtype == "true_false":
+            q["correct_answer_bool"] = bool(correct) if isinstance(correct, bool) else str(correct).strip().lower() in {"true", "yes", "1"}
+            q["answer_text"] = "True" if q["correct_answer_bool"] else "False"
+        else:
+            answer_text = str(correct or "").strip()
+            if not answer_text:
+                continue
+            q["answer_text"] = answer_text[:300]
+        out.append(q)
+        if len(out) >= question_count:
+            break
+    return out
+
+
 def generate_quiz(
     chunks: Sequence[SourceChunk],
     *,
@@ -809,6 +935,8 @@ def generate_quiz(
     difficulty: str = "medium",
     question_type: str = "mcq",
     rng: random.Random | None = None,
+    llm: Any = None,
+    llm_question_count: int = 0,
 ) -> list[dict[str, Any]]:
     """Generate a grounded quiz from page-aware chunks.
 
@@ -949,6 +1077,20 @@ def generate_quiz(
                 take_from_facts(remaining, "short_answer")
                 take_from_terms(remaining - (len(selected) - before), "short_answer")
 
+    if llm is not None and llm_question_count > 0:
+        try:
+            llm_qs = generate_llm_questions(
+                chunks,
+                question_count=min(llm_question_count, question_count),
+                difficulty=difficulty,
+                question_type=question_type,
+                llm=llm,
+            )
+        except Exception:
+            llm_qs = []
+        if llm_qs:
+            slots = max(0, question_count - len(llm_qs))
+            selected = selected[:slots] + llm_qs
     return selected[:question_count]
 
 

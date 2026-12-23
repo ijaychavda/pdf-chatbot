@@ -1,0 +1,655 @@
+from __future__ import annotations
+
+import shutil
+from datetime import timedelta
+from typing import Any, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session
+
+from app.api.deps import require_admin
+from app.core.config import get_settings
+from app.core.db import get_db
+from app.core.storage import LocalStorage, get_storage
+from app.models import (
+    AdminPromptTemplate,
+    Announcement,
+    AuditLog,
+    Document,
+    DocumentChunk,
+    FeatureFlag,
+    FeedbackReview,
+    IngestionJob,
+    Message,
+    QuizAttempt,
+    SystemSetting,
+    UsageDaily,
+    User,
+    UserSession,
+    utcnow,
+)
+from app.serializers import iso
+from app.services.audit import record_audit
+from app.services.embeddings import get_embedder, reset_embedder
+from app.services.limits import today_utc
+from app.services.llm import get_llm, reset_llm
+from app.services.retrieval import retrieve_diagnostics
+from app.services.runtime_config import (
+    DEFAULT_KEYS,
+    SECRET_KEYS,
+    SETTING_CATEGORIES,
+    apply_runtime_overrides,
+    get_effective_settings,
+    set_setting,
+    setting_out,
+)
+
+router = APIRouter(prefix="/admin", tags=["admin-ai"])
+
+
+class SettingsUpdateRequest(BaseModel):
+    values: dict[str, Any] = Field(default_factory=dict)
+
+
+class ConnectionTestRequest(BaseModel):
+    kind: Literal["llm", "embedding", "ocr"] = "llm"
+
+
+class RagPlaygroundRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=2000)
+    document_ids: list[str] = Field(default_factory=list, max_length=50)
+    user_id: str | None = None
+    top_n: int | None = Field(default=None, ge=1, le=30)
+
+
+class FeedbackUpdateRequest(BaseModel):
+    status: Literal["open", "reviewed", "resolved"]
+    admin_note: str | None = Field(default=None, max_length=4000)
+
+
+class PromptTemplateCreate(BaseModel):
+    slug: str = Field(min_length=2, max_length=80, pattern=r"^[a-z0-9][a-z0-9_-]*$")
+    title: str = Field(min_length=2, max_length=160)
+    category: str = Field(default="general", max_length=40)
+    body: str = Field(min_length=2, max_length=8000)
+    is_global: bool = True
+    is_active: bool = True
+
+
+class PromptTemplateUpdate(BaseModel):
+    slug: str | None = Field(default=None, min_length=2, max_length=80, pattern=r"^[a-z0-9][a-z0-9_-]*$")
+    title: str | None = Field(default=None, min_length=2, max_length=160)
+    category: str | None = Field(default=None, max_length=40)
+    body: str | None = Field(default=None, min_length=2, max_length=8000)
+    is_global: bool | None = None
+    is_active: bool | None = None
+
+
+def _coerce_setting(key: str, value: Any) -> Any:
+    defaults = get_settings()
+    current = getattr(defaults, key, None)
+    if isinstance(current, bool):
+        if isinstance(value, str):
+            return value.strip().lower() in {"1", "true", "yes", "on"}
+        return bool(value)
+    if isinstance(current, int) and not isinstance(current, bool):
+        return int(value)
+    if isinstance(current, float):
+        return float(value)
+    if value is None:
+        return ""
+    return str(value)
+
+
+def _settings_items(db: Session) -> list[dict[str, Any]]:
+    rows = {row.key: row for row in db.scalars(select(SystemSetting)).all()}
+    items: list[dict[str, Any]] = []
+    for key in DEFAULT_KEYS:
+        if key in rows:
+            item = setting_out(rows[key])
+            item["source"] = "database"
+        else:
+            default = getattr(get_settings(), key, None)
+            is_secret = key in SECRET_KEYS
+            from app.services.runtime_config import mask_secret
+
+            item = {
+                "key": key,
+                "value": mask_secret(default) if is_secret and default else ("" if is_secret else default),
+                "masked_value": mask_secret(default) if is_secret else None,
+                "is_secret": is_secret,
+                "category": SETTING_CATEGORIES.get(key, "general"),
+                "updated_by": None,
+                "updated_at": None,
+                "source": "default",
+            }
+        items.append(item)
+    for key, row in rows.items():
+        if key not in DEFAULT_KEYS:
+            items.append(setting_out(row) | {"source": "database"})
+    return items
+
+
+@router.get("/settings")
+def get_admin_settings(
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_admin),
+) -> dict[str, Any]:
+    return {"items": _settings_items(db)}
+
+
+@router.patch("/settings")
+def update_admin_settings(
+    payload: SettingsUpdateRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_admin),
+) -> dict[str, Any]:
+    before = get_effective_settings(db)
+    changed: dict[str, Any] = {}
+    for key, raw_value in payload.values.items():
+        if key in SECRET_KEYS and isinstance(raw_value, str):
+            if raw_value == "" or "..." in raw_value or "••" in raw_value:
+                continue
+        try:
+            value = _coerce_setting(key, raw_value)
+        except Exception:
+            raise HTTPException(status_code=422, detail=f"Invalid value for {key}.")
+        set_setting(db, key, value, updated_by=actor.id)
+        changed[key] = value if key not in SECRET_KEYS else "[REDACTED]"
+    record_audit(
+        db,
+        actor=actor,
+        action="settings.update",
+        target_type="settings",
+        target_id="system",
+        before={key: before.get(key) for key in changed},
+        after=changed,
+        request=request,
+    )
+    db.commit()
+    apply_runtime_overrides(db)
+    reset_embedder()
+    reset_llm()
+    return {"items": _settings_items(db), "updated": list(changed.keys())}
+
+
+@router.post("/settings/test-connection")
+def test_connection(
+    payload: ConnectionTestRequest,
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_admin),
+) -> dict[str, Any]:
+    apply_runtime_overrides(db)
+    settings = get_settings()
+    kind = payload.kind
+    if kind == "llm":
+        ok = bool(settings.llm_base_url and settings.llm_api_key and settings.llm_model)
+        return {
+            "ok": ok,
+            "kind": kind,
+            "model": settings.llm_model or None,
+            "message": "LLM configuration looks complete." if ok else "Set base URL, API key, and model to enable the LLM provider.",
+        }
+    if kind == "embedding":
+        ok = bool(
+            (settings.embedding_base_url or settings.llm_base_url)
+            and (settings.embedding_api_key or settings.llm_api_key)
+            and settings.embedding_model
+        )
+        if not ok and getattr(settings, "embedding_backend", "hash") == "local_model":
+            ok = bool(getattr(settings, "local_embedding_model", ""))
+        return {
+            "ok": ok,
+            "kind": kind,
+            "model": settings.embedding_model or getattr(settings, "local_embedding_model", "") or "local-hash-v1",
+            "message": "Embedding configuration looks complete." if ok else "Set embedding credentials/model, or keep the local hash embedder.",
+        }
+    ocr_ok = bool(shutil.which("tesseract") or settings.ocr_provider_enabled)
+    return {
+        "ok": ocr_ok,
+        "kind": kind,
+        "model": settings.ocr_model or ("tesseract" if shutil.which("tesseract") else None),
+        "message": "OCR is available." if ocr_ok else "Install Tesseract or configure an OCR vision model.",
+    }
+
+
+@router.post("/rag/playground")
+def rag_playground(
+    payload: RagPlaygroundRequest,
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_admin),
+) -> dict[str, Any]:
+    doc_ids = list(dict.fromkeys(payload.document_ids))
+    target_user_id = payload.user_id
+    if doc_ids:
+        docs = list(db.scalars(select(Document).where(Document.id.in_(doc_ids))).all())
+        if len(docs) != len(doc_ids):
+            raise HTTPException(status_code=404, detail="One or more documents were not found.")
+        owners = {doc.user_id for doc in docs}
+        if len(owners) != 1:
+            raise HTTPException(status_code=422, detail="Select documents belonging to a single user.")
+        owner_id = next(iter(owners))
+        if target_user_id and target_user_id != owner_id:
+            raise HTTPException(status_code=422, detail="Selected documents don't belong to that user.")
+        target_user_id = owner_id
+    else:
+        target_user_id = target_user_id or actor.id
+        doc_ids = list(
+            db.scalars(
+                select(Document.id).where(Document.user_id == target_user_id, Document.status == "ready")
+            ).all()
+        )
+    diagnostics = retrieve_diagnostics(
+        db,
+        user_id=target_user_id,
+        query=payload.query,
+        document_ids=doc_ids,
+        top_n=payload.top_n,
+    )
+    diagnostics["refusal_decision"] = "refuse" if diagnostics["refusal"] else "answer"
+    diagnostics["document_ids"] = doc_ids
+    diagnostics["user_id"] = target_user_id
+    return diagnostics
+
+
+@router.get("/feedback")
+def list_feedback(
+    kind: Literal["all", "thumbs_down", "thumbs_up", "low_confidence"] = Query(default="all"),
+    status_filter: str | None = Query(default=None, alias="status"),
+    limit: int = Query(default=25, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_admin),
+) -> dict[str, Any]:
+    stmt = (
+        select(Message, User, FeedbackReview)
+        .join(User, User.id == Message.user_id)
+        .outerjoin(FeedbackReview, FeedbackReview.message_id == Message.id)
+    )
+    if kind == "thumbs_down":
+        stmt = stmt.where(Message.feedback == -1)
+    elif kind == "thumbs_up":
+        stmt = stmt.where(Message.feedback == 1)
+    elif kind == "low_confidence":
+        stmt = stmt.where(Message.low_confidence.is_(True))
+    else:
+        stmt = stmt.where(or_(Message.feedback.is_not(None), Message.low_confidence.is_(True)))
+    if status_filter and status_filter not in {"all", ""}:
+        if status_filter == "open":
+            stmt = stmt.where(or_(FeedbackReview.status.is_(None), FeedbackReview.status == "open"))
+        else:
+            stmt = stmt.where(FeedbackReview.status == status_filter)
+    total = int(db.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
+    rows = db.execute(
+        stmt.order_by(Message.created_at.desc()).limit(limit).offset(offset)
+    ).all()
+    items = []
+    for message, owner, review in rows:
+        items.append(
+            {
+                "message_id": message.id,
+                "conversation_id": message.conversation_id,
+                "user": {"id": owner.id, "email": owner.email, "full_name": owner.full_name},
+                "content": message.content[:600],
+                "feedback": message.feedback,
+                "low_confidence": message.low_confidence,
+                "created_at": iso(message.created_at),
+                "grounding": message.grounding_json,
+                "review_status": (review.status if review else "open"),
+                "admin_note": review.admin_note if review else None,
+                "review_updated_at": iso(review.updated_at) if review else None,
+            }
+        )
+    return {"items": items, "total": total, "limit": limit, "offset": offset}
+
+
+@router.patch("/feedback/{message_id}")
+def update_feedback(
+    message_id: str,
+    payload: FeedbackUpdateRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_admin),
+) -> dict[str, Any]:
+    message = db.get(Message, message_id)
+    if message is None:
+        raise HTTPException(status_code=404, detail="Message not found.")
+    review = db.scalar(select(FeedbackReview).where(FeedbackReview.message_id == message_id))
+    now = utcnow()
+    if review is None:
+        review = FeedbackReview(message_id=message_id, status=payload.status, admin_note=payload.admin_note, created_at=now, updated_at=now)
+        db.add(review)
+    else:
+        review.status = payload.status
+        if payload.admin_note is not None:
+            review.admin_note = payload.admin_note
+        review.updated_at = now
+    review.resolved_by = actor.id if payload.status == "resolved" else None
+    record_audit(
+        db,
+        actor=actor,
+        action="feedback.update",
+        target_type="message",
+        target_id=message_id,
+        after={"status": review.status, "admin_note": review.admin_note},
+        request=request,
+    )
+    db.commit()
+    db.refresh(review)
+    return {
+        "message_id": message_id,
+        "status": review.status,
+        "admin_note": review.admin_note,
+        "updated_at": iso(review.updated_at),
+    }
+
+
+# --------------------------------------------------------------------------- prompt templates
+
+
+def _template_out(t: AdminPromptTemplate) -> dict[str, Any]:
+    return {
+        "id": t.id,
+        "slug": t.slug,
+        "title": t.title,
+        "category": t.category,
+        "body": t.body,
+        "is_global": t.is_global,
+        "is_active": t.is_active,
+        "updated_by": t.updated_by,
+        "created_at": iso(t.created_at),
+        "updated_at": iso(t.updated_at),
+    }
+
+
+@router.get("/prompt-templates")
+def list_prompt_templates(
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_admin),
+) -> dict[str, Any]:
+    rows = db.scalars(select(AdminPromptTemplate).order_by(AdminPromptTemplate.category, AdminPromptTemplate.slug)).all()
+    return {"items": [_template_out(t) for t in rows]}
+
+
+@router.post("/prompt-templates", status_code=status.HTTP_201_CREATED)
+def create_prompt_template(
+    payload: PromptTemplateCreate,
+    request: Request,
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_admin),
+) -> dict[str, Any]:
+    if db.scalar(select(AdminPromptTemplate.id).where(AdminPromptTemplate.slug == payload.slug)):
+        raise HTTPException(status_code=409, detail="A template with this slug already exists.")
+    now = utcnow()
+    template = AdminPromptTemplate(
+        slug=payload.slug,
+        title=payload.title,
+        category=payload.category,
+        body=payload.body,
+        is_global=payload.is_global,
+        is_active=payload.is_active,
+        updated_by=actor.id,
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(template)
+    db.flush()
+    record_audit(db, actor=actor, action="prompt_template.create", target_type="prompt_template", target_id=template.id, after={"slug": template.slug, "title": template.title}, request=request)
+    db.commit()
+    db.refresh(template)
+    return {"template": _template_out(template)}
+
+
+@router.patch("/prompt-templates/{template_id}")
+def update_prompt_template(
+    template_id: str,
+    payload: PromptTemplateUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_admin),
+) -> dict[str, Any]:
+    template = db.get(AdminPromptTemplate, template_id)
+    if template is None:
+        raise HTTPException(status_code=404, detail="Template not found.")
+    fields = payload.model_fields_set
+    if "slug" in fields and payload.slug and payload.slug != template.slug:
+        if db.scalar(select(AdminPromptTemplate.id).where(AdminPromptTemplate.slug == payload.slug)):
+            raise HTTPException(status_code=409, detail="A template with this slug already exists.")
+        template.slug = payload.slug
+    for field in ("title", "category", "body", "is_global", "is_active"):
+        if field in fields and getattr(payload, field) is not None:
+            setattr(template, field, getattr(payload, field))
+    template.updated_by = actor.id
+    template.updated_at = utcnow()
+    record_audit(db, actor=actor, action="prompt_template.update", target_type="prompt_template", target_id=template.id, after={"slug": template.slug, "title": template.title}, request=request)
+    db.commit()
+    db.refresh(template)
+    return {"template": _template_out(template)}
+
+
+@router.delete("/prompt-templates/{template_id}")
+def delete_prompt_template(
+    template_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_admin),
+) -> dict[str, Any]:
+    template = db.get(AdminPromptTemplate, template_id)
+    if template is None:
+        raise HTTPException(status_code=404, detail="Template not found.")
+    record_audit(db, actor=actor, action="prompt_template.delete", target_type="prompt_template", target_id=template.id, before={"slug": template.slug}, request=request)
+    db.delete(template)
+    db.commit()
+    return {"ok": True}
+
+
+# --------------------------------------------------------------------------- analytics / health
+
+
+_METRIC_COLUMNS = {
+    "messages": UsageDaily.messages_count,
+    "messages_count": UsageDaily.messages_count,
+    "prompt_tokens": UsageDaily.prompt_tokens,
+    "output_tokens": UsageDaily.output_tokens,
+    "uploads": UsageDaily.uploads_count,
+    "uploads_count": UsageDaily.uploads_count,
+    "ocr_pages": UsageDaily.ocr_pages,
+    "quizzes_generated": UsageDaily.quizzes_generated,
+    "avg_latency_ms": UsageDaily.avg_latency_ms,
+}
+
+
+def _range_days(range_value: str) -> int:
+    return {"7d": 7, "30d": 30, "90d": 90}.get(range_value, 7)
+
+
+@router.get("/analytics/timeseries")
+def analytics_timeseries(
+    metric: str = Query(default="messages"),
+    range_value: str = Query(default="7d", alias="range", pattern="^(7d|30d|90d)$"),
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_admin),
+) -> dict[str, Any]:
+    key = metric if metric in _METRIC_COLUMNS else "messages_count"
+    column = _METRIC_COLUMNS[key]
+    days = _range_days(range_value)
+    start = today_utc() - timedelta(days=days - 1)
+    agg = func.avg(column) if key == "avg_latency_ms" else func.sum(column)
+    rows = db.execute(
+        select(UsageDaily.date, agg).where(UsageDaily.date >= start).group_by(UsageDaily.date).order_by(UsageDaily.date.asc())
+    ).all()
+    by_date = {row[0]: float(row[1] or 0) for row in rows}
+    points = []
+    for offset in range(days):
+        day = start + timedelta(days=offset)
+        value = by_date.get(day, 0.0)
+        points.append({"date": day.isoformat(), "value": round(value, 2) if key == "avg_latency_ms" else int(value)})
+    return {"metric": key, "range": range_value, "points": points}
+
+
+@router.get("/analytics/top-users")
+def analytics_top_users(
+    metric: str = Query(default="messages"),
+    range_value: str = Query(default="30d", alias="range", pattern="^(7d|30d|90d)$"),
+    limit: int = Query(default=10, ge=1, le=100),
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_admin),
+) -> dict[str, Any]:
+    key = metric if metric in _METRIC_COLUMNS else "messages_count"
+    column = _METRIC_COLUMNS[key]
+    days = _range_days(range_value)
+    start = today_utc() - timedelta(days=days - 1)
+    agg = func.avg(column) if key == "avg_latency_ms" else func.sum(column)
+    value_expr = agg.label("value")
+    rows = db.execute(
+        select(User, value_expr)
+        .join(UsageDaily, UsageDaily.user_id == User.id)
+        .where(UsageDaily.date >= start)
+        .group_by(User.id)
+        .order_by(value_expr.desc())
+        .limit(limit)
+    ).all()
+    return {
+        "metric": key,
+        "range": range_value,
+        "items": [
+            {
+                "user": {"id": user.id, "email": user.email, "full_name": user.full_name, "role": user.role},
+                "value": round(float(value or 0), 2) if key == "avg_latency_ms" else int(value or 0),
+            }
+            for user, value in rows
+        ],
+    }
+
+
+@router.get("/system/health-detail")
+def system_health_detail(
+    download: bool = Query(default=False),
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_admin),
+) -> Response:
+    settings = get_settings()
+    storage = get_storage()
+    try:
+        storage_ok, storage_info = storage.health()
+    except Exception as exc:
+        storage_ok, storage_info = False, str(exc)
+    db_size = 0
+    if not settings.is_postgres:
+        from pathlib import Path
+        from app.core.db import settings as db_settings
+
+        raw = db_settings.database_url.split("sqlite:///", 1)[-1].split("?", 1)[0]
+        if raw and raw != ":memory:":
+            path = Path(raw).expanduser()
+            if path.exists():
+                db_size = path.stat().st_size
+    active_model = get_embedder().model_id
+    stale_chunks = int(
+        db.scalar(
+            select(func.count(DocumentChunk.id)).where(
+                or_(DocumentChunk.embedding_model.is_(None), DocumentChunk.embedding_model != active_model)
+            )
+        )
+        or 0
+    )
+    stale_docs = int(
+        db.scalar(
+            select(func.count(Document.id)).where(
+                Document.status == "ready",
+                or_(Document.embedding_model.is_(None), Document.embedding_model != active_model),
+            )
+        )
+        or 0
+    )
+    used_bytes = int(db.scalar(select(func.coalesce(func.sum(Document.size_bytes), 0))) or 0)
+    quota_bytes = int(db.scalar(select(func.coalesce(func.sum(User.storage_quota_b), 0))) or 0)
+    file_count = 0
+    if isinstance(storage, LocalStorage) and storage.base_dir.exists():
+        file_count = sum(1 for p in storage.base_dir.rglob("*") if p.is_file())
+    counts = {
+        "users": int(db.scalar(select(func.count(User.id))) or 0),
+        "documents": int(db.scalar(select(func.count(Document.id))) or 0),
+        "chunks": int(db.scalar(select(func.count(DocumentChunk.id))) or 0),
+        "conversations": int(db.scalar(select(func.count(func.distinct(Message.conversation_id)))) or 0),
+        "messages": int(db.scalar(select(func.count(Message.id))) or 0),
+        "quizzes": int(db.scalar(select(func.count(QuizAttempt.id))) or 0),
+        "failed_jobs": int(
+            db.scalar(select(func.count(IngestionJob.id)).where(IngestionJob.status == "failed")) or 0
+        ),
+        "audit_logs": int(db.scalar(select(func.count(AuditLog.id))) or 0),
+        "active_sessions": int(
+            db.scalar(
+                select(func.count(UserSession.id)).where(
+                    UserSession.revoked_at.is_(None), UserSession.expires_at > utcnow()
+                )
+            )
+            or 0
+        ),
+    }
+    effective = get_effective_settings(db)
+    safe_settings: dict[str, Any] = {}
+    from app.services.runtime_config import mask_secret
+
+    for key in DEFAULT_KEYS:
+        value = effective.get(key)
+        safe_settings[key] = mask_secret(value) if key in SECRET_KEYS and value else (None if key in SECRET_KEYS else value)
+    diagnostics = {
+        "generated_at": iso(utcnow()),
+        "version": settings.version,
+        "environment": settings.environment,
+        "database": "postgresql" if settings.is_postgres else "sqlite",
+        "db_size_bytes": db_size,
+        "storage": {
+            "backend": settings.storage_backend,
+            "healthy": storage_ok,
+            "info": str(storage_info),
+            "used_bytes": used_bytes,
+            "quota_bytes": quota_bytes,
+            "file_count": file_count,
+        },
+        "embeddings": {
+            "active_model": active_model,
+            "mode": settings.embedding_mode,
+            "stale_chunks": stale_chunks,
+            "stale_documents": stale_docs,
+        },
+        "counts": counts,
+        "settings": safe_settings,
+    }
+    payload = {
+        "db": {"engine": "postgresql" if settings.is_postgres else "sqlite", "size_bytes": db_size, "counts": counts},
+        "embeddings": {
+            "active_model": active_model,
+            "mode": settings.embedding_mode,
+            "stale_chunks": stale_chunks,
+            "stale_documents": stale_docs,
+            "needs_reindex": stale_chunks > 0 or stale_docs > 0,
+        },
+        "storage": {
+            "backend": settings.storage_backend,
+            "healthy": storage_ok,
+            "info": str(storage_info),
+            "used_bytes": used_bytes,
+            "quota_bytes": quota_bytes,
+            "file_count": file_count,
+        },
+        "system": {
+            "version": settings.version,
+            "environment": settings.environment,
+            "llm_enabled": settings.llm_enabled,
+            "embedding_mode": settings.embedding_mode,
+            "ocr_enabled": bool(shutil.which("tesseract") or settings.ocr_provider_enabled),
+        },
+        "diagnostics": diagnostics,
+    }
+    if download:
+        return JSONResponse(
+            content=payload,
+            headers={"Content-Disposition": 'attachment; filename="pdfchat-diagnostics.json"'},
+        )
+    return JSONResponse(content=payload)

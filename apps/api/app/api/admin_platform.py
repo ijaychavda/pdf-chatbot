@@ -1,0 +1,299 @@
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session
+
+from app.api.deps import require_admin
+from app.core.db import get_db
+from app.models import (
+    Document,
+    Flashcard,
+    FlashcardDeck,
+    ShareLink,
+    User,
+    Workspace,
+    WorkspaceInvite,
+    WorkspaceMember,
+    utcnow,
+)
+from app.serializers import iso
+from app.services.audit import record_audit
+
+router = APIRouter(prefix="/admin", tags=["admin-platform"])
+
+
+class AdminWorkspaceUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=160)
+    is_suspended: bool | None = None
+
+
+@router.get("/shares")
+def admin_list_shares(
+    search: str | None = Query(default=None, max_length=200),
+    resource_type: str | None = Query(default=None),
+    active: bool | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_admin),
+) -> dict[str, Any]:
+    stmt = select(ShareLink, User).join(User, User.id == ShareLink.owner_id)
+    if search and search.strip():
+        needle = f"%{search.strip()}%"
+        stmt = stmt.where(or_(User.email.ilike(needle), User.full_name.ilike(needle)))
+    if resource_type:
+        stmt = stmt.where(ShareLink.resource_type == resource_type)
+    now = utcnow()
+    if active is True:
+        stmt = stmt.where(ShareLink.revoked_at.is_(None), or_(ShareLink.expires_at.is_(None), ShareLink.expires_at > now))
+    elif active is False:
+        stmt = stmt.where(or_(ShareLink.revoked_at.is_not(None), ShareLink.expires_at <= now))
+    total = int(db.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
+    rows = db.execute(
+        stmt.order_by(ShareLink.created_at.desc()).limit(limit).offset(offset)
+    ).all()
+    return {
+        "items": [
+            {
+                "id": link.id,
+                "resource_type": link.resource_type,
+                "resource_id": link.resource_id,
+                "owner": {"id": owner.id, "email": owner.email, "full_name": owner.full_name},
+                "has_password": bool(link.password_hash),
+                "expires_at": iso(link.expires_at),
+                "revoked_at": iso(link.revoked_at),
+                "view_count": link.view_count,
+                "created_at": iso(link.created_at),
+                "active": link.revoked_at is None and (link.expires_at is None or link.expires_at > now),
+            }
+            for link, owner in rows
+        ],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
+
+
+@router.delete("/shares/{share_id}")
+def admin_revoke_share(
+    share_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_admin),
+) -> dict[str, Any]:
+    link = db.get(ShareLink, share_id)
+    if link is None:
+        raise HTTPException(status_code=404, detail="Share link not found.")
+    before = {"revoked_at": iso(link.revoked_at), "active": link.revoked_at is None}
+    if link.revoked_at is None:
+        link.revoked_at = utcnow()
+    record_audit(
+        db,
+        actor=actor,
+        action="share.revoked",
+        target_type="share_link",
+        target_id=link.id,
+        before=before,
+        after={"revoked_at": iso(link.revoked_at), "active": False},
+        request=request,
+    )
+    db.commit()
+    return {"ok": True}
+
+
+@router.get("/flashcards/decks")
+def admin_list_decks(
+    search: str | None = Query(default=None, max_length=200),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_admin),
+) -> dict[str, Any]:
+    stmt = select(FlashcardDeck, User).join(User, User.id == FlashcardDeck.user_id)
+    if search and search.strip():
+        needle = f"%{search.strip()}%"
+        stmt = stmt.where(
+            or_(FlashcardDeck.title.ilike(needle), User.email.ilike(needle), User.full_name.ilike(needle))
+        )
+    total = int(db.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
+    rows = db.execute(stmt.order_by(FlashcardDeck.updated_at.desc()).limit(limit).offset(offset)).all()
+    counts = dict(
+        db.execute(
+            select(Flashcard.deck_id, func.count(Flashcard.id))
+            .where(Flashcard.deck_id.in_([deck.id for deck, _ in rows]))
+            .group_by(Flashcard.deck_id)
+        ).all()
+    ) if rows else {}
+    return {
+        "items": [
+            {
+                "id": deck.id,
+                "title": deck.title,
+                "description": deck.description,
+                "document_id": deck.document_id,
+                "owner": {"id": owner.id, "email": owner.email, "full_name": owner.full_name},
+                "card_count": int(counts.get(deck.id, 0)),
+                "created_at": iso(deck.created_at),
+                "updated_at": iso(deck.updated_at),
+            }
+            for deck, owner in rows
+        ],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
+
+
+@router.delete("/flashcards/decks/{deck_id}")
+def admin_delete_deck(
+    deck_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_admin),
+) -> dict[str, Any]:
+    deck = db.get(FlashcardDeck, deck_id)
+    if deck is None:
+        raise HTTPException(status_code=404, detail="Flashcard deck not found.")
+    before = {"title": deck.title, "owner_id": deck.user_id}
+    db.delete(deck)
+    record_audit(
+        db,
+        actor=actor,
+        action="flashcard_deck.deleted",
+        target_type="flashcard_deck",
+        target_id=deck_id,
+        before=before,
+        request=request,
+    )
+    db.commit()
+    return {"ok": True}
+
+
+@router.get("/workspaces")
+def admin_list_workspaces(
+    search: str | None = Query(default=None, max_length=200),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_admin),
+) -> dict[str, Any]:
+    stmt = select(Workspace)
+    if search and search.strip():
+        needle = f"%{search.strip()}%"
+        stmt = stmt.where(or_(Workspace.name.ilike(needle), Workspace.slug.ilike(needle)))
+    total = int(db.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
+    workspaces = list(db.scalars(stmt.order_by(Workspace.created_at.desc()).limit(limit).offset(offset)).all())
+    ids = [ws.id for ws in workspaces]
+    member_counts = dict(
+        db.execute(
+            select(WorkspaceMember.workspace_id, func.count(WorkspaceMember.user_id))
+            .where(WorkspaceMember.workspace_id.in_(ids))
+            .group_by(WorkspaceMember.workspace_id)
+        ).all()
+    ) if ids else {}
+    doc_counts = dict(
+        db.execute(
+            select(Document.workspace_id, func.count(Document.id))
+            .where(Document.workspace_id.in_(ids))
+            .group_by(Document.workspace_id)
+        ).all()
+    ) if ids else {}
+    pending_invites = dict(
+        db.execute(
+            select(WorkspaceInvite.workspace_id, func.count(WorkspaceInvite.id))
+            .where(WorkspaceInvite.workspace_id.in_(ids), WorkspaceInvite.accepted_at.is_(None))
+            .group_by(WorkspaceInvite.workspace_id)
+        ).all()
+    ) if ids else {}
+    return {
+        "items": [
+            {
+                "id": ws.id,
+                "name": ws.name,
+                "slug": ws.slug,
+                "owner_id": ws.owner_id,
+                "is_suspended": ws.is_suspended,
+                "member_count": int(member_counts.get(ws.id, 0)),
+                "document_count": int(doc_counts.get(ws.id, 0)),
+                "pending_invites": int(pending_invites.get(ws.id, 0)),
+                "created_at": iso(ws.created_at),
+                "updated_at": iso(ws.updated_at),
+            }
+            for ws in workspaces
+        ],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
+
+
+@router.patch("/workspaces/{workspace_id}")
+def admin_update_workspace(
+    workspace_id: str,
+    payload: AdminWorkspaceUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_admin),
+) -> dict[str, Any]:
+    ws = db.get(Workspace, workspace_id)
+    if ws is None:
+        raise HTTPException(status_code=404, detail="Workspace not found.")
+    before = {"name": ws.name, "is_suspended": ws.is_suspended}
+    fields = payload.model_fields_set
+    if "name" in fields and payload.name:
+        ws.name = " ".join(payload.name.split())[:160]
+    if "is_suspended" in fields and payload.is_suspended is not None:
+        ws.is_suspended = payload.is_suspended
+    ws.updated_at = utcnow()
+    record_audit(
+        db,
+        actor=actor,
+        action="workspace.updated",
+        target_type="workspace",
+        target_id=ws.id,
+        before=before,
+        after={"name": ws.name, "is_suspended": ws.is_suspended},
+        request=request,
+    )
+    db.commit()
+    db.refresh(ws)
+    return {
+        "workspace": {
+            "id": ws.id,
+            "name": ws.name,
+            "slug": ws.slug,
+            "owner_id": ws.owner_id,
+            "is_suspended": ws.is_suspended,
+            "created_at": iso(ws.created_at),
+            "updated_at": iso(ws.updated_at),
+        }
+    }
+
+
+@router.delete("/workspaces/{workspace_id}")
+def admin_delete_workspace(
+    workspace_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_admin),
+) -> dict[str, Any]:
+    ws = db.get(Workspace, workspace_id)
+    if ws is None:
+        raise HTTPException(status_code=404, detail="Workspace not found.")
+    before = {"name": ws.name, "slug": ws.slug, "owner_id": ws.owner_id}
+    db.delete(ws)
+    record_audit(
+        db,
+        actor=actor,
+        action="workspace.deleted",
+        target_type="workspace",
+        target_id=workspace_id,
+        before=before,
+        request=request,
+    )
+    db.commit()
+    return {"ok": True}

@@ -1,0 +1,518 @@
+from __future__ import annotations
+
+import csv
+import io
+from datetime import timedelta
+from typing import Any, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from pydantic import BaseModel, Field
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session
+
+from app.api.deps import get_current_user
+from app.core.db import get_db
+from app.models import (
+    Document,
+    DocumentChunk,
+    Flashcard,
+    FlashcardDeck,
+    QuizAttempt,
+    SavedNote,
+    User,
+    utcnow,
+)
+from app.serializers import iso
+from app.services.quiz_generator import build_result
+from app.services.sm2 import schedule_sm2
+from app.services.text import truncate
+
+router = APIRouter(prefix="/flashcards", tags=["flashcards"])
+
+
+class DeckCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=2000)
+    document_id: str | None = None
+
+
+class DeckUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=2000)
+
+
+class CardCreate(BaseModel):
+    front: str = Field(min_length=1, max_length=2000)
+    back: str = Field(min_length=1, max_length=8000)
+    document_id: str | None = None
+    page_number: int | None = Field(default=None, ge=1)
+    snippet: str | None = Field(default=None, max_length=4000)
+
+
+class CardUpdate(BaseModel):
+    front: str | None = Field(default=None, min_length=1, max_length=2000)
+    back: str | None = Field(default=None, min_length=1, max_length=8000)
+
+
+class CardReview(BaseModel):
+    quality: int = Field(ge=0, le=5)
+
+
+class GenerateCardsRequest(BaseModel):
+    source: Literal["document", "saved_note", "quiz_mistakes"]
+    source_id: str
+    limit: int = Field(default=12, ge=1, le=40)
+
+
+def _deck_out(db: Session, deck: FlashcardDeck) -> dict[str, Any]:
+    now = utcnow()
+    total = int(db.scalar(select(func.count(Flashcard.id)).where(Flashcard.deck_id == deck.id)) or 0)
+    due = int(
+        db.scalar(
+            select(func.count(Flashcard.id)).where(
+                Flashcard.deck_id == deck.id,
+                or_(Flashcard.next_review_at.is_(None), Flashcard.next_review_at <= now),
+            )
+        )
+        or 0
+    )
+    return {
+        "id": deck.id,
+        "title": deck.title,
+        "description": deck.description,
+        "document_id": deck.document_id,
+        "card_count": total,
+        "due_count": due,
+        "created_at": iso(deck.created_at),
+        "updated_at": iso(deck.updated_at),
+    }
+
+
+def _card_out(card: Flashcard) -> dict[str, Any]:
+    now = utcnow()
+    due = card.next_review_at is None or card.next_review_at <= now
+    return {
+        "id": card.id,
+        "deck_id": card.deck_id,
+        "front": card.front,
+        "back": card.back,
+        "document_id": card.document_id,
+        "page_number": card.page_number,
+        "snippet": card.snippet,
+        "interval_days": card.interval_days,
+        "ease_factor": card.ease_factor,
+        "repetitions": card.repetitions,
+        "next_review_at": iso(card.next_review_at),
+        "last_reviewed_at": iso(card.last_reviewed_at),
+        "due": due,
+        "created_at": iso(card.created_at),
+        "updated_at": iso(card.updated_at),
+    }
+
+
+def _get_deck(db: Session, user_id: str, deck_id: str) -> FlashcardDeck:
+    deck = db.get(FlashcardDeck, deck_id)
+    if deck is None or deck.user_id != user_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Flashcard deck not found.")
+    return deck
+
+
+def _get_card(db: Session, user_id: str, card_id: str) -> Flashcard:
+    card = db.get(Flashcard, card_id)
+    if card is None or card.user_id != user_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Flashcard not found.")
+    return card
+
+
+@router.get("/decks")
+def list_decks(
+    db: Session = Depends(get_db), user: User = Depends(get_current_user)
+) -> dict[str, Any]:
+    decks = db.scalars(
+        select(FlashcardDeck)
+        .where(FlashcardDeck.user_id == user.id)
+        .order_by(FlashcardDeck.updated_at.desc(), FlashcardDeck.id.desc())
+    ).all()
+    return {"decks": [_deck_out(db, d) for d in decks]}
+
+
+@router.post("/decks", status_code=status.HTTP_201_CREATED)
+def create_deck(
+    payload: DeckCreate, db: Session = Depends(get_db), user: User = Depends(get_current_user)
+) -> dict[str, Any]:
+    if payload.document_id:
+        doc = db.get(Document, payload.document_id)
+        if doc is None or doc.user_id != user.id:
+            raise HTTPException(status_code=404, detail="Document not found.")
+    deck = FlashcardDeck(
+        user_id=user.id,
+        title=payload.title.strip()[:200],
+        description=(payload.description or "").strip() or None,
+        document_id=payload.document_id,
+    )
+    db.add(deck)
+    db.commit()
+    db.refresh(deck)
+    return {"deck": _deck_out(db, deck)}
+
+
+@router.patch("/decks/{deck_id}")
+def update_deck(
+    deck_id: str,
+    payload: DeckUpdate,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    deck = _get_deck(db, user.id, deck_id)
+    fields = payload.model_fields_set
+    if "title" in fields and payload.title:
+        deck.title = payload.title.strip()[:200]
+    if "description" in fields:
+        deck.description = (payload.description or "").strip() or None
+    deck.updated_at = utcnow()
+    db.commit()
+    db.refresh(deck)
+    return {"deck": _deck_out(db, deck)}
+
+
+@router.delete("/decks/{deck_id}")
+def delete_deck(
+    deck_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)
+) -> dict[str, Any]:
+    deck = _get_deck(db, user.id, deck_id)
+    db.delete(deck)
+    db.commit()
+    return {"ok": True}
+
+
+def _existing_fronts(db: Session, deck_id: str) -> set[str]:
+    rows = db.scalars(select(Flashcard.front).where(Flashcard.deck_id == deck_id)).all()
+    return {str(r or "").strip().lower() for r in rows}
+
+
+@router.post("/decks/{deck_id}/generate", status_code=status.HTTP_201_CREATED)
+def generate_cards(
+    deck_id: str,
+    payload: GenerateCardsRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    deck = _get_deck(db, user.id, deck_id)
+    drafts: list[dict[str, Any]] = []
+
+    if payload.source == "document":
+        doc = db.get(Document, payload.source_id)
+        if doc is None or doc.user_id != user.id:
+            raise HTTPException(status_code=404, detail="Document not found.")
+        chunks = list(
+            db.scalars(
+                select(DocumentChunk)
+                .where(DocumentChunk.document_id == doc.id, DocumentChunk.user_id == user.id)
+                .order_by(DocumentChunk.chunk_index.asc())
+            ).all()
+        )
+        for chunk in chunks:
+            if len(drafts) >= payload.limit:
+                break
+            content = " ".join((chunk.content or "").split())
+            if len(content) < 20:
+                continue
+            section = (chunk.section_title or "").strip()
+            front = (
+                f"What does {doc.title} say about {section}?"
+                if section
+                else f"What does page {chunk.page_number} of {doc.title} cover?"
+            )
+            drafts.append(
+                {
+                    "front": front,
+                    "back": truncate(content, 600),
+                    "document_id": doc.id,
+                    "page_number": chunk.page_number,
+                    "snippet": truncate(content, 400),
+                }
+            )
+    elif payload.source == "saved_note":
+        note = db.get(SavedNote, payload.source_id)
+        if note is None or note.user_id != user.id:
+            raise HTTPException(status_code=404, detail="Saved note not found.")
+        content = (note.content or "").strip()
+        if not content:
+            raise HTTPException(status_code=422, detail="This note has no content to generate cards from.")
+        drafts.append(
+            {
+                "front": (note.title or "Saved note")[:300],
+                "back": truncate(content, 2000),
+                "snippet": truncate(content, 400),
+            }
+        )
+        paragraphs = [" ".join(p.split()) for p in content.split("\n\n") if len(" ".join(p.split())) >= 40]
+        if len(paragraphs) > 1:
+            for idx, para in enumerate(paragraphs[1:], start=2):
+                if len(drafts) >= payload.limit:
+                    break
+                drafts.append(
+                    {
+                        "front": f"{note.title or 'Note'} — key point {idx}",
+                        "back": truncate(para, 1500),
+                        "snippet": truncate(para, 400),
+                    }
+                )
+    else:
+        attempt = db.get(QuizAttempt, payload.source_id)
+        if attempt is None or attempt.user_id != user.id:
+            raise HTTPException(status_code=404, detail="Quiz attempt not found.")
+        if attempt.status != "completed":
+            raise HTTPException(status_code=409, detail="Only completed quizzes can seed flashcards.")
+        result = build_result(attempt.id, attempt.questions or [], attempt.answers or {}, 0)
+        for detail in result.get("details", []):
+            if detail.get("is_correct"):
+                continue
+            if len(drafts) >= payload.limit:
+                break
+            correct = detail.get("correct_answer")
+            explanation = detail.get("explanation") or ""
+            back = f"Correct answer: {correct}"
+            if explanation:
+                back += f"\n\n{explanation}"
+            drafts.append(
+                {
+                    "front": detail.get("question") or "Quiz question",
+                    "back": back,
+                    "snippet": truncate(explanation or str(correct or ""), 400),
+                    "page_number": detail.get("source_page") if isinstance(detail.get("source_page"), int) else None,
+                }
+            )
+        if not drafts:
+            raise HTTPException(status_code=422, detail="No incorrect answers found in this quiz attempt.")
+
+    existing = _existing_fronts(db, deck.id)
+    created = 0
+    now = utcnow()
+    for draft in drafts:
+        front_key = draft["front"].strip().lower()
+        if not front_key or front_key in existing:
+            continue
+        existing.add(front_key)
+        db.add(
+            Flashcard(
+                deck_id=deck.id,
+                user_id=user.id,
+                front=draft["front"][:2000],
+                back=draft["back"][:8000],
+                document_id=draft.get("document_id"),
+                page_number=draft.get("page_number"),
+                snippet=draft.get("snippet"),
+                next_review_at=now,
+            )
+        )
+        created += 1
+    deck.updated_at = now
+    db.commit()
+    return {"deck": _deck_out(db, deck), "created": created}
+
+
+@router.get("/decks/{deck_id}/cards")
+def list_cards(
+    deck_id: str,
+    due: bool = Query(default=False),
+    limit: int = Query(default=200, ge=1, le=500),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    deck = _get_deck(db, user.id, deck_id)
+    stmt = select(Flashcard).where(Flashcard.deck_id == deck.id, Flashcard.user_id == user.id)
+    if due:
+        now = utcnow()
+        stmt = stmt.where(or_(Flashcard.next_review_at.is_(None), Flashcard.next_review_at <= now))
+    cards = db.scalars(
+        stmt.order_by(Flashcard.next_review_at.asc().nullsfirst(), Flashcard.created_at.asc()).limit(limit)
+    ).all()
+    return {"deck": _deck_out(db, deck), "cards": [_card_out(c) for c in cards]}
+
+
+@router.post("/decks/{deck_id}/cards", status_code=status.HTTP_201_CREATED)
+def create_card(
+    deck_id: str,
+    payload: CardCreate,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    deck = _get_deck(db, user.id, deck_id)
+    now = utcnow()
+    card = Flashcard(
+        deck_id=deck.id,
+        user_id=user.id,
+        front=payload.front.strip()[:2000],
+        back=payload.back.strip()[:8000],
+        document_id=payload.document_id,
+        page_number=payload.page_number,
+        snippet=payload.snippet,
+        next_review_at=now,
+    )
+    db.add(card)
+    deck.updated_at = now
+    db.commit()
+    db.refresh(card)
+    return {"card": _card_out(card)}
+
+
+@router.patch("/cards/{card_id}")
+def update_card(
+    card_id: str,
+    payload: CardUpdate,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    card = _get_card(db, user.id, card_id)
+    fields = payload.model_fields_set
+    if "front" in fields and payload.front:
+        card.front = payload.front.strip()[:2000]
+    if "back" in fields and payload.back:
+        card.back = payload.back.strip()[:8000]
+    card.updated_at = utcnow()
+    db.commit()
+    db.refresh(card)
+    return {"card": _card_out(card)}
+
+
+@router.delete("/cards/{card_id}")
+def delete_card(
+    card_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)
+) -> dict[str, Any]:
+    card = _get_card(db, user.id, card_id)
+    deck = db.get(FlashcardDeck, card.deck_id)
+    db.delete(card)
+    if deck is not None:
+        deck.updated_at = utcnow()
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/cards/{card_id}/review")
+def review_card(
+    card_id: str,
+    payload: CardReview,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    card = _get_card(db, user.id, card_id)
+    now = utcnow()
+    result = schedule_sm2(
+        quality=payload.quality,
+        repetitions=card.repetitions,
+        interval_days=card.interval_days,
+        ease_factor=card.ease_factor,
+        now=now,
+    )
+    card.interval_days = result.interval_days
+    card.ease_factor = result.ease_factor
+    card.repetitions = result.repetitions
+    card.next_review_at = result.next_review_at
+    card.last_reviewed_at = now
+    card.updated_at = now
+    db.commit()
+    db.refresh(card)
+    return {"card": _card_out(card)}
+
+
+@router.get("/due")
+def due_cards(
+    limit: int = Query(default=50, ge=1, le=200),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    now = utcnow()
+    cards = db.scalars(
+        select(Flashcard)
+        .join(FlashcardDeck, FlashcardDeck.id == Flashcard.deck_id)
+        .where(
+            Flashcard.user_id == user.id,
+            FlashcardDeck.user_id == user.id,
+            or_(Flashcard.next_review_at.is_(None), Flashcard.next_review_at <= now),
+        )
+        .order_by(Flashcard.next_review_at.asc().nullsfirst())
+        .limit(limit)
+    ).all()
+    return {"cards": [_card_out(c) for c in cards]}
+
+
+@router.get("/stats")
+def flashcard_stats(
+    db: Session = Depends(get_db), user: User = Depends(get_current_user)
+) -> dict[str, Any]:
+    now = utcnow()
+    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    total = int(db.scalar(select(func.count(Flashcard.id)).where(Flashcard.user_id == user.id)) or 0)
+    due = int(
+        db.scalar(
+            select(func.count(Flashcard.id)).where(
+                Flashcard.user_id == user.id,
+                or_(Flashcard.next_review_at.is_(None), Flashcard.next_review_at <= now),
+            )
+        )
+        or 0
+    )
+    reviewed_today = int(
+        db.scalar(
+            select(func.count(Flashcard.id)).where(
+                Flashcard.user_id == user.id,
+                Flashcard.last_reviewed_at.is_not(None),
+                Flashcard.last_reviewed_at >= today_start,
+            )
+        )
+        or 0
+    )
+    reviews_week = int(
+        db.scalar(
+            select(func.count(Flashcard.id)).where(
+                Flashcard.user_id == user.id,
+                Flashcard.last_reviewed_at.is_not(None),
+                Flashcard.last_reviewed_at >= now - timedelta(days=7),
+            )
+        )
+        or 0
+    )
+    mature = int(
+        db.scalar(
+            select(func.count(Flashcard.id)).where(
+                Flashcard.user_id == user.id, Flashcard.interval_days >= 21
+            )
+        )
+        or 0
+    )
+    avg_ease = db.scalar(select(func.avg(Flashcard.ease_factor)).where(Flashcard.user_id == user.id))
+    return {
+        "total_cards": total,
+        "due_cards": due,
+        "reviewed_today": reviewed_today,
+        "reviews_this_week": reviews_week,
+        "mature_cards": mature,
+        "average_ease": round(float(avg_ease or 0.0), 3),
+    }
+
+
+@router.get("/decks/{deck_id}/export")
+def export_deck(
+    deck_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> Response:
+    deck = _get_deck(db, user.id, deck_id)
+    cards = db.scalars(
+        select(Flashcard).where(Flashcard.deck_id == deck.id).order_by(Flashcard.created_at.asc())
+    ).all()
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(["Front", "Back"])
+    for card in cards:
+        back = card.back
+        if card.page_number:
+            back = f"{back}\n\nSource page: {card.page_number}"
+        writer.writerow([card.front, back])
+    safe = "".join(ch if ch.isalnum() or ch in "-_ " else "" for ch in deck.title).strip().replace(" ", "-").lower()[:48] or "flashcards"
+    return Response(
+        content=buffer.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{safe}-anki.csv"'},
+    )

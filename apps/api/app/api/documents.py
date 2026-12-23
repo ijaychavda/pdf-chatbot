@@ -1,15 +1,18 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import re
 import time
+import zipfile
 from collections.abc import Iterator
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, unquote, urljoin, urlparse
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
+import httpx
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func, select
+from sqlalchemy import delete as sa_delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.api.deps import enforce_rate_limit, get_current_user
@@ -19,14 +22,29 @@ from app.core.sql_utils import json_array_contains
 from app.core.sse import SSE_HEADERS, sse_comment, sse_line
 from app.core.storage import get_storage
 from app.models import Collection, Document, User, utcnow
-from app.schemas import DocumentUpdateRequest, UnlockDocumentRequest
+from app.schemas import (
+    DocumentBulkRequest,
+    DocumentUpdateRequest,
+    DocumentZipRequest,
+    ImportUrlRequest,
+    UnlockDocumentRequest,
+)
 from app.serializers import PROCESSING_STATUSES, document_out, storage_used_bytes
+from app.services.ingestion import PROCESSING_STATUSES as INGEST_PROCESSING
 from app.services.ingestion import ingestion_manager
-from app.services.pdf_parser import PdfError, inspect_pdf
+from app.services.limits import increment_usage, resolve_user_limits
+from app.services.parsers import (
+    ALLOWED_CONTENT_TYPES,
+    MIME_BY_EXTENSION,
+    SUPPORTED_EXTENSIONS,
+    extension_of,
+    inspect_file,
+    validate_magic,
+)
+from app.services.pdf_parser import PdfError
+from app.services.url_safety import validate_public_url
 
 router = APIRouter(prefix="/documents", tags=["documents"])
-
-_ALLOWED_MIME = {"", "application/pdf", "application/x-pdf", "application/octet-stream"}
 
 
 def _safe_filename(raw: str | None) -> str:
@@ -45,7 +63,7 @@ def _title_from_filename(filename: str) -> str:
     stem = re.sub(r"[_]+", " ", stem)
     stem = re.sub(r"\s+", " ", stem).strip(" -–—")
     if not stem:
-        return "Untitled PDF"
+        return "Untitled Document"
     return stem[:300]
 
 
@@ -89,34 +107,44 @@ def upload_documents(
     request: Request,
     files: list[UploadFile] = File(...),
     collection_id: str | None = Form(default=None),
+    parent_document_id: str | None = Form(default=None),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     settings = get_settings()
     enforce_rate_limit(request, "docs:upload", 120, 3600, suffix=user.id)
     if not files:
-        raise HTTPException(status_code=400, detail="Choose at least one PDF to upload.")
+        raise HTTPException(status_code=400, detail="Choose at least one file to upload.")
     if len(files) > settings.max_files_per_batch:
         raise HTTPException(
             status_code=400,
-            detail=f"You can upload up to {settings.max_files_per_batch} PDFs at a time.",
+            detail=f"You can upload up to {settings.max_files_per_batch} files at a time.",
         )
     target_collection = (collection_id or "").strip() or None
     if target_collection:
         collection = db.get(Collection, target_collection)
         if collection is None or collection.user_id != user.id:
             raise HTTPException(status_code=404, detail="Collection not found.")
+    parent_doc: Document | None = None
+    if parent_document_id:
+        parent_doc = db.get(Document, parent_document_id)
+        if parent_doc is None or parent_doc.user_id != user.id:
+            raise HTTPException(status_code=404, detail="Parent document not found.")
 
+    limits = resolve_user_limits(db, user)
     storage = get_storage()
     names = _collection_names(db, user.id)
     used = storage_used_bytes(db, user.id)
     items: list[dict[str, Any]] = []
-    limit_mb = settings.max_file_mb
-    quota_mb = max(1, round(user.storage_quota_b / (1024 * 1024)))
+    limit_mb = limits["max_file_mb"]
+    max_bytes = limit_mb * 1024 * 1024
+    quota_bytes = limits["storage_quota_bytes"]
+    quota_mb = max(1, round(quota_bytes / (1024 * 1024)))
 
     for upload in files:
         original_raw = upload.filename or "document.pdf"
         filename = _safe_filename(original_raw)
+        ext = extension_of(filename)
         item: dict[str, Any] = {
             "filename": filename,
             "document": None,
@@ -125,7 +153,7 @@ def upload_documents(
             "error_code": None,
         }
         try:
-            data = upload.file.read(settings.max_file_bytes + 1)
+            data = upload.file.read(max_bytes + 1)
         finally:
             try:
                 upload.file.close()
@@ -140,30 +168,34 @@ def upload_documents(
         if not data:
             fail("EMPTY_FILE", "This file is empty.")
             continue
-        if len(data) > settings.max_file_bytes:
+        if len(data) > max_bytes:
             fail("FILE_TOO_LARGE", f"“{filename}” is larger than the {limit_mb} MB per-file limit.")
             continue
         content_type = (upload.content_type or "").split(";")[0].strip().lower()
-        if content_type not in _ALLOWED_MIME:
-            fail("INVALID_TYPE", "Only PDF files are supported.")
+        if ext not in SUPPORTED_EXTENSIONS:
+            fail(
+                "INVALID_TYPE",
+                "Unsupported file type. Upload PDF, DOCX, PPTX, TXT, MD, CSV, or XLSX files.",
+            )
             continue
-        if b"%PDF-" not in data[:1024]:
-            fail("INVALID_PDF", "This file isn't a valid PDF (missing the %PDF header).")
+        if content_type not in ALLOWED_CONTENT_TYPES:
+            fail("INVALID_TYPE", "Unsupported file type.")
             continue
         try:
-            meta = inspect_pdf(data)
+            validate_magic(ext, data)
+            meta = inspect_file(data, filename=filename)
         except PdfError as exc:
             fail("INVALID_PDF", str(exc))
             continue
         page_count = int(meta.get("page_count") or 0)
         requires_password = bool(meta.get("requires_password"))
         if page_count == 0 and not requires_password:
-            fail("INVALID_PDF", "This PDF has no pages.")
+            fail("INVALID_PDF", "This file has no readable pages.")
             continue
-        if page_count > settings.max_pages:
+        if page_count > limits["max_pages"]:
             fail(
                 "PAGE_LIMIT",
-                f"“{filename}” has {page_count} pages, above the {settings.max_pages}-page limit.",
+                f"“{filename}” has {page_count} pages, above the {limits['max_pages']}-page limit.",
             )
             continue
         sha = hashlib.sha256(data).hexdigest()
@@ -173,10 +205,10 @@ def upload_documents(
             item["document"] = _serialize(db, existing, names)
             items.append(item)
             continue
-        if used + len(data) > user.storage_quota_b:
+        if used + len(data) > quota_bytes:
             fail(
                 "QUOTA_EXCEEDED",
-                f"Uploading “{filename}” would exceed your {quota_mb} MB storage quota. Delete some PDFs or upgrade your plan.",
+                f"Uploading “{filename}” would exceed your {quota_mb} MB storage quota. Delete some files or upgrade your plan.",
             )
             continue
 
@@ -184,20 +216,37 @@ def upload_documents(
         key = ""
         try:
             meta_title = str(meta.get("title") or "").strip()
+            version = 1
+            parent_ref: str | None = None
+            if parent_doc is not None:
+                version = int(parent_doc.version or 1) + 1
+                parent_ref = parent_doc.id
+                root_id = parent_doc.parent_document_id or parent_doc.id
+                db.execute(
+                    update(Document)
+                    .where(
+                        Document.user_id == user.id,
+                        or_(Document.id == root_id, Document.parent_document_id == root_id),
+                    )
+                    .values(is_latest=False)
+                )
             doc = Document(
                 user_id=user.id,
-                collection_id=target_collection,
+                collection_id=target_collection or (parent_doc.collection_id if parent_doc else None),
                 title=(meta_title or _title_from_filename(filename))[:300],
                 original_name=filename,
                 storage_key="pending",
                 sha256_hash=sha,
                 size_bytes=len(data),
                 page_count=page_count or None,
-                tags=[],
+                tags=list(parent_doc.tags or []) if parent_doc else [],
+                version=version,
+                parent_document_id=parent_ref,
+                is_latest=True,
             )
             db.add(doc)
             db.flush()
-            key = f"{user.id}/{doc.id}.pdf"
+            key = f"{user.id}/{doc.id}{ext}"
             doc.storage_key = key
             storage.save(key, data)
             if requires_password:
@@ -224,6 +273,8 @@ def upload_documents(
             continue
 
         used += len(data)
+        increment_usage(db, user.id, uploads=1)
+        db.commit()
         ingestion_manager.enqueue(doc.id)
         db.expire_all()
         fresh = db.get(Document, doc.id)
@@ -234,6 +285,271 @@ def upload_documents(
     failed = sum(1 for i in items if i["error"])
     uploaded = len(items) - duplicated - failed
     return {"items": items, "uploaded": uploaded, "duplicates": duplicated, "failed": failed}
+
+
+def _store_admin_or_user_document(
+    db: Session,
+    user: User,
+    *,
+    filename: str,
+    data: bytes,
+    collection_id: str | None = None,
+) -> Document:
+    """Create a document row + stored file and enqueue ingestion (caller handles validation)."""
+    storage = get_storage()
+    ext = extension_of(filename) or ".pdf"
+    sha = hashlib.sha256(data).hexdigest()
+    doc = Document(
+        user_id=user.id,
+        collection_id=collection_id,
+        title=_title_from_filename(filename),
+        original_name=filename,
+        storage_key="pending",
+        sha256_hash=sha,
+        size_bytes=len(data),
+        tags=[],
+    )
+    db.add(doc)
+    db.flush()
+    key = f"{user.id}/{doc.id}{ext}"
+    doc.storage_key = key
+    storage.save(key, data)
+    db.commit()
+    db.refresh(doc)
+    return doc
+
+
+@router.post("/import-url", status_code=status.HTTP_201_CREATED)
+def import_document_from_url(
+    payload: ImportUrlRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Import a document from a public URL with strict SSRF protections."""
+    settings = get_settings()
+    enforce_rate_limit(request, "docs:import-url", 30, 3600, suffix=user.id)
+    limits = resolve_user_limits(db, user)
+    target_collection = (payload.collection_id or "").strip() or None
+    if target_collection:
+        collection = db.get(Collection, target_collection)
+        if collection is None or collection.user_id != user.id:
+            raise HTTPException(status_code=404, detail="Collection not found.")
+    current_url = payload.url.strip()
+    max_bytes = min(settings.url_import_max_bytes, limits["max_file_mb"] * 1024 * 1024)
+    data = b""
+    final_url = current_url
+    content_type = ""
+    disposition_name: str | None = None
+    for _hop in range(4):
+        try:
+            validate_public_url(current_url)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+        try:
+            with httpx.Client(timeout=float(settings.url_import_timeout_s), follow_redirects=False) as client:
+                with client.stream("GET", current_url, headers={"User-Agent": "PDFChatBot/1.0"}) as response:
+                    if response.status_code in {301, 302, 303, 307, 308}:
+                        location = response.headers.get("location")
+                        if not location:
+                            raise HTTPException(status_code=400, detail="The URL redirected without a destination.")
+                        current_url = urljoin(current_url, location)
+                        continue
+                    if response.status_code != 200:
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"The URL returned HTTP {response.status_code}.",
+                        )
+                    content_type = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
+                    cd = response.headers.get("content-disposition") or ""
+                    match = re.search(r"filename\*?=(?:UTF-8'')?\"?([^\";]+)", cd, re.I)
+                    if match:
+                        disposition_name = unquote(match.group(1).strip().strip('"'))
+                    parts: list[bytes] = []
+                    total = 0
+                    for chunk in response.iter_bytes():
+                        total += len(chunk)
+                        if total > max_bytes:
+                            raise HTTPException(
+                                status_code=413,
+                                detail=f"The remote file exceeds the {limits['max_file_mb']} MB import limit.",
+                            )
+                        parts.append(chunk)
+                    data = b"".join(parts)
+                    final_url = current_url
+                    break
+        except HTTPException:
+            raise
+        except Exception:
+            raise HTTPException(status_code=400, detail="Could not download the URL. Check the address and try again.")
+    else:
+        raise HTTPException(status_code=400, detail="Too many redirects while importing the URL.")
+
+    parsed_path = urlparse(final_url).path
+    raw_name = disposition_name or unquote(parsed_path.rsplit("/", 1)[-1]) or "download"
+    filename = _safe_filename(raw_name)
+    ext = extension_of(filename)
+    if ext not in SUPPORTED_EXTENSIONS:
+        guessed = next((e for e, mime in MIME_BY_EXTENSION.items() if mime == content_type), "")
+        if guessed:
+            ext = guessed
+            filename = f"{filename}{ext}"
+        elif data[:5] == b"%PDF-":
+            ext = ".pdf"
+            filename = f"{filename}.pdf"
+        else:
+            ext = ".txt"
+            filename = f"{filename}.txt"
+    if not data:
+        raise HTTPException(status_code=400, detail="The URL returned an empty file.")
+    try:
+        validate_magic(ext, data)
+        meta = inspect_file(data, filename=filename)
+    except PdfError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    page_count = int(meta.get("page_count") or 0)
+    if page_count > limits["max_pages"]:
+        raise HTTPException(
+            status_code=400,
+            detail=f"The remote document has {page_count} pages, above the {limits['max_pages']}-page limit.",
+        )
+    if page_count == 0:
+        raise HTTPException(status_code=400, detail="The remote document has no readable pages.")
+    sha = hashlib.sha256(data).hexdigest()
+    existing = db.scalar(select(Document).where(Document.user_id == user.id, Document.sha256_hash == sha))
+    if existing is not None:
+        return {"document": _serialize(db, existing), "duplicate": True, "source_url": final_url}
+    if storage_used_bytes(db, user.id) + len(data) > limits["storage_quota_bytes"]:
+        raise HTTPException(status_code=400, detail="Importing this file would exceed your storage quota.")
+    doc = _store_admin_or_user_document(
+        db, user, filename=filename, data=data, collection_id=target_collection
+    )
+    if meta.get("title"):
+        doc.title = str(meta["title"])[:300]
+        db.commit()
+        db.refresh(doc)
+    increment_usage(db, user.id, uploads=1)
+    db.commit()
+    ingestion_manager.enqueue(doc.id)
+    db.expire_all()
+    fresh = db.get(Document, doc.id) or doc
+    return {"document": _serialize(db, fresh), "duplicate": False, "source_url": final_url}
+
+
+@router.post("/bulk")
+def bulk_documents(
+    payload: DocumentBulkRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    ids = list(dict.fromkeys(payload.document_ids))
+    docs = list(
+        db.scalars(
+            select(Document).where(Document.user_id == user.id, Document.id.in_(ids))
+        ).all()
+    )
+    if not docs:
+        raise HTTPException(status_code=404, detail="No matching documents found.")
+    action = payload.action
+    if action == "move":
+        collection_id = (payload.collection_id or "").strip() or None
+        if collection_id:
+            collection = db.get(Collection, collection_id)
+            if collection is None or collection.user_id != user.id:
+                raise HTTPException(status_code=404, detail="Collection not found.")
+        for doc in docs:
+            doc.collection_id = collection_id
+            doc.updated_at = utcnow()
+        db.commit()
+        return {"ok": True, "action": action, "updated": len(docs)}
+    if action == "tag":
+        extra = _clean_tags(payload.tags or [])
+        for doc in docs:
+            combined = list(doc.tags or [])
+            seen = {t.lower() for t in combined}
+            for tag in extra:
+                if tag.lower() not in seen:
+                    combined.append(tag)
+                    seen.add(tag.lower())
+            doc.tags = combined[:20]
+            doc.updated_at = utcnow()
+        db.commit()
+        return {"ok": True, "action": action, "updated": len(docs)}
+    if action == "reindex":
+        storage = get_storage()
+        queued = 0
+        skipped = 0
+        for doc in docs:
+            if doc.status in INGEST_PROCESSING or doc.requires_password:
+                skipped += 1
+                continue
+            try:
+                exists = storage.exists(doc.storage_key)
+            except Exception:
+                exists = False
+            if not exists:
+                skipped += 1
+                continue
+            ingestion_manager.enqueue(doc.id)
+            queued += 1
+        return {"ok": True, "action": action, "queued": queued, "skipped": skipped}
+    # delete
+    keys = [doc.storage_key for doc in docs]
+    deleted = len(docs)
+    db.execute(
+        sa_delete(Document).where(
+            Document.user_id == user.id, Document.id.in_([doc.id for doc in docs])
+        )
+    )
+    db.commit()
+    storage = get_storage()
+    for key in keys:
+        try:
+            storage.delete(key)
+        except Exception:
+            pass
+    return {"ok": True, "action": action, "deleted": deleted}
+
+
+@router.post("/bulk-zip")
+def bulk_download_zip(
+    payload: DocumentZipRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> Response:
+    ids = list(dict.fromkeys(payload.document_ids))
+    docs = list(
+        db.scalars(select(Document).where(Document.user_id == user.id, Document.id.in_(ids))).all()
+    )
+    if not docs:
+        raise HTTPException(status_code=404, detail="No matching documents found.")
+    storage = get_storage()
+    buffer = io.BytesIO()
+    used_names: set[str] = set()
+    included = 0
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for doc in docs:
+            try:
+                raw = storage.read(doc.storage_key)
+            except Exception:
+                continue
+            name = doc.original_name or f"{doc.id}.pdf"
+            if name in used_names:
+                stem, dot, ext = name.rpartition(".")
+                name = f"{stem or name}-{doc.id[:8]}{dot}{ext}" if dot else f"{name}-{doc.id[:8]}"
+            used_names.add(name)
+            archive.writestr(name, raw)
+            included += 1
+    if included == 0:
+        raise HTTPException(status_code=404, detail="The stored files could not be found.")
+    return Response(
+        content=buffer.getvalue(),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": 'attachment; filename="pdfchat-documents.zip"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.get("")

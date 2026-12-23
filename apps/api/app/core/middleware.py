@@ -14,6 +14,7 @@ EXEMPT_EXACT = {
     "/api/v1/auth/register",
     "/api/v1/auth/forgot-password",
     "/api/v1/auth/reset-password",
+    "/api/v1/auth/verify-email",
 }
 EXEMPT_PREFIXES = ("/api/v1/auth/oauth/",)
 

@@ -2,20 +2,68 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
+from sqlalchemy import or_, select
+from sqlalchemy.orm import Session
 
+from app.api.deps import get_current_user
 from app.core.config import get_settings
+from app.core.db import get_db
+from app.models import AdminPromptTemplate, FeatureFlag, User
+from app.services.runtime_config import active_announcements, get_effective_settings
 
 router = APIRouter(tags=["config"])
 
+BUILTIN_PROMPTS: list[dict[str, Any]] = [
+    {"slug": "summarize", "title": "Summarize", "category": "summary", "body": "Summarize the key points across these documents with page citations.", "builtin": True},
+    {"slug": "compare", "title": "Compare", "category": "analysis", "body": "Compare these documents and highlight the key similarities and differences with citations.", "builtin": True},
+    {"slug": "risks", "title": "Risks & obligations", "category": "analysis", "body": "List the key risks, obligations, and deadlines mentioned in these documents with page citations.", "builtin": True},
+    {"slug": "extract-table", "title": "Extract table", "category": "extraction", "body": "Extract the key figures, metrics, and dates into a Markdown table with page citations.", "builtin": True},
+    {"slug": "cite-quotes", "title": "Cite quotes", "category": "evidence", "body": "Find exact quotes that answer the key themes in these documents with citations.", "builtin": True},
+    {"slug": "make-quiz", "title": "Make a quiz", "category": "study", "body": "Generate a practice quiz from these documents.", "builtin": True},
+]
+
 
 @router.get("/config/public")
-def public_config() -> dict[str, Any]:
-    """Unauthenticated runtime flags used by the web shell (extended by the settings phase)."""
+def public_config(db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Unauthenticated runtime flags used by the web shell."""
     settings = get_settings()
+    effective = get_effective_settings(db)
+    flags = db.scalars(select(FeatureFlag).where(FeatureFlag.enabled.is_(True))).all()
+    flag_map = {flag.key: True for flag in flags if not (flag.allowed_roles or [])}
+    invite_only = bool(effective.get("invite_only", getattr(settings, "invite_only", False)))
+    signup_open = bool(effective.get("signup_open", getattr(settings, "signup_open", True))) and not invite_only
     return {
-        "maintenance_mode": bool(settings.maintenance_mode),
-        "signup_open": True,
-        "announcements": [],
-        "feature_flags": {},
+        "maintenance_mode": bool(effective.get("maintenance_mode", getattr(settings, "maintenance_mode", False))),
+        "signup_open": signup_open,
+        "invite_only": invite_only,
+        "announcements": active_announcements(db),
+        "feature_flags": flag_map,
     }
+
+
+@router.get("/prompts")
+def list_user_prompts(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    rows = db.scalars(
+        select(AdminPromptTemplate)
+        .where(
+            AdminPromptTemplate.is_active.is_(True),
+            or_(AdminPromptTemplate.is_global.is_(True)),
+        )
+        .order_by(AdminPromptTemplate.category, AdminPromptTemplate.title)
+    ).all()
+    custom = [
+        {
+            "id": row.id,
+            "slug": row.slug,
+            "title": row.title,
+            "category": row.category,
+            "body": row.body,
+            "builtin": False,
+        }
+        for row in rows
+    ]
+    return {"items": [*BUILTIN_PROMPTS, *custom]}

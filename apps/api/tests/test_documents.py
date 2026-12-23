@@ -77,7 +77,7 @@ def test_duplicate_detection_and_validation_errors(client):
 
     bad_cases = [
         ("notes.pdf", b"this is not a pdf at all", "application/pdf", "INVALID_PDF"),
-        ("script.txt", b"print('hello')", "text/plain", "INVALID_TYPE"),
+        ("script.exe", b"print('hello')", "application/octet-stream", "INVALID_TYPE"),
         ("empty.pdf", b"", "application/pdf", "EMPTY_FILE"),
         ("fake.pdf", b"GIF89a" + b"0" * 200, "application/octet-stream", "INVALID_PDF"),
     ]

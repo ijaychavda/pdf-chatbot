@@ -19,6 +19,7 @@ import { BrandMark } from "@/components/ui/brand";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/feedback";
 import { isValidEmail, safeNextPath } from "@/lib/auth";
+import { ApiError } from "@/lib/api";
 import { errorMessage, firstName } from "@/lib/format";
 
 interface FieldErrors {
@@ -40,6 +41,9 @@ function LoginForm() {
   const [errors, setErrors] = useState<FieldErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [mfaRequired, setMfaRequired] = useState(false);
+  const [mfaCode, setMfaCode] = useState("");
+  const [useRecovery, setUseRecovery] = useState(false);
 
   const validate = (): FieldErrors => {
     const next: FieldErrors = {};
@@ -58,10 +62,25 @@ function LoginForm() {
     setBusy(true);
     setFormError(null);
     try {
-      const user = await login(email, password, remember);
+      const user = await login(
+        email,
+        password,
+        remember,
+        mfaRequired
+          ? useRecovery
+            ? { recovery_code: mfaCode.trim() }
+            : { mfa_code: mfaCode.trim() }
+          : undefined,
+      );
       toast.success(`Welcome back, ${firstName(user.full_name)}`, "Your workspace is ready.");
       router.replace(safeNextPath(nextParam));
     } catch (error) {
+      if (error instanceof ApiError && error.status === 401 && error.message === "mfa_required") {
+        setMfaRequired(true);
+        setFormError(null);
+        setBusy(false);
+        return;
+      }
       setFormError(errorMessage(error));
       setBusy(false);
     }
@@ -137,12 +156,47 @@ function LoginForm() {
           />
         </FormField>
 
+        {mfaRequired ? (
+          <div className="rounded-[14px] border border-accent/20 bg-accent-soft/60 p-3.5 dark:border-accent/30">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <p className="text-[13px] font-semibold text-primary">
+                {useRecovery ? "Enter a recovery code" : "Enter your authenticator code"}
+              </p>
+              <button
+                type="button"
+                className="press text-[12px] font-semibold text-accent hover:underline"
+                onClick={() => {
+                  setUseRecovery((value) => !value);
+                  setMfaCode("");
+                  setFormError(null);
+                }}
+              >
+                {useRecovery ? "Use authenticator app" : "Use recovery code"}
+              </button>
+            </div>
+            <input
+              className="input-base h-11 w-full text-center text-[17px] font-semibold tracking-[0.2em]"
+              value={mfaCode}
+              onChange={(event) => {
+                setMfaCode(useRecovery ? event.target.value : event.target.value.replace(/\D/g, "").slice(0, 6));
+                if (formError) setFormError(null);
+              }}
+              placeholder={useRecovery ? "xxxxxx-xxxxxx" : "123456"}
+              inputMode={useRecovery ? "text" : "numeric"}
+              autoComplete="one-time-code"
+              autoFocus
+              maxLength={useRecovery ? 64 : 6}
+              disabled={busy}
+            />
+          </div>
+        ) : null}
+
         <Checkbox id="login-remember" checked={remember} onChange={setRemember} disabled={busy}>
           Remember this device
         </Checkbox>
 
         <Button type="submit" size="lg" fullWidth loading={busy} className="mt-1">
-          {busy ? "Signing in…" : "Sign In"}
+          {busy ? "Signing in…" : mfaRequired ? "Verify and sign in" : "Sign In"}
         </Button>
       </form>
 

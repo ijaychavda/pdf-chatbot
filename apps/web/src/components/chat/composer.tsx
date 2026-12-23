@@ -1,12 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useRef } from "react";
-import { ArrowUp, Square } from "lucide-react";
+import { ArrowUp, Square, Terminal } from "lucide-react";
 import { cn } from "@/lib/format";
+import type { PromptTemplate } from "@/lib/types";
 
 interface ComposerProps {
   value: string;
   onChange: (value: string) => void;
+  prompts?: PromptTemplate[];
   onSubmit: () => void;
   onStop?: () => void;
   streaming?: boolean;
@@ -23,6 +25,7 @@ interface ComposerProps {
 export function Composer({
   value,
   onChange,
+  prompts = [],
   onSubmit,
   onStop,
   streaming = false,
@@ -73,6 +76,14 @@ export function Composer({
 
   const canSend = value.trim().length > 0 && !disabled;
   const showStop = streaming;
+  const slashQuery = /^\/[a-z0-9_-]*$/i.test(value.trim()) ? value.trim().slice(1).toLowerCase() : null;
+  const slashMatches =
+    slashQuery !== null
+      ? prompts.filter(
+          (prompt) =>
+            prompt.slug.toLowerCase().includes(slashQuery) || prompt.title.toLowerCase().includes(slashQuery),
+        )
+      : [];
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Enter" && !event.shiftKey) {
@@ -84,7 +95,37 @@ export function Composer({
   };
 
   return (
-    <div className={cn("w-full", className)}>
+    <div className={cn("relative w-full", className)}>
+      {slashQuery !== null ? (
+        <div className="absolute bottom-[calc(100%+8px)] left-0 right-0 z-20 max-h-[260px] overflow-y-auto rounded-[18px] border border-separator bg-surface p-1.5 shadow-float dark:border-white/10">
+          {slashMatches.length === 0 ? (
+            <p className="px-3 py-2 text-[12.5px] text-muted">No matching slash command. Type / again to list all.</p>
+          ) : (
+            slashMatches.map((prompt) => (
+              <button
+                key={prompt.slug}
+                type="button"
+                onClick={() => {
+                  onChange(prompt.body);
+                  textareaRef.current?.focus();
+                }}
+                className="press flex w-full items-start gap-2.5 rounded-[12px] px-2.5 py-2 text-left transition-colors hover:bg-accent-soft"
+              >
+                <span className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-[9px] bg-fill text-muted">
+                  <Terminal className="size-3.5" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-1.5">
+                    <span className="text-[13px] font-semibold text-primary">/{prompt.slug}</span>
+                    <span className="text-[11px] font-medium text-faint">{prompt.title}</span>
+                  </span>
+                  <span className="mt-0.5 block truncate text-[11.5px] text-muted">{prompt.body}</span>
+                </span>
+              </button>
+            ))
+          )}
+        </div>
+      ) : null}
       <div
         className={cn(
           "relative flex items-end gap-2 rounded-[24px] border bg-surface p-2 pl-4 shadow-[0_2px_14px_rgba(0,0,0,0.06),0_1px_2px_rgba(0,0,0,0.04)] transition-all duration-150 dark:border-white/10",

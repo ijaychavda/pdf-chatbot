@@ -20,6 +20,7 @@ from app.api.deps import (
     device_label,
     enforce_rate_limit,
     find_active_refresh_session,
+    get_current_user,
 )
 from app.core.config import get_settings
 from app.core.db import get_db
@@ -39,7 +40,16 @@ from app.core.security import (
     set_auth_cookies,
     verify_password,
 )
-from app.models import PasswordResetToken, User, UserSession, utcnow
+from app.models import (
+    EmailVerificationToken,
+    PasswordResetToken,
+    User,
+    UserMfa,
+    UserSession,
+    WorkspaceInvite,
+    WorkspaceMember,
+    utcnow,
+)
 from app.schemas import (
     ForgotPasswordRequest,
     LoginRequest,
@@ -47,8 +57,12 @@ from app.schemas import (
     Preferences,
     RegisterRequest,
     ResetPasswordRequest,
+    VerifyEmailRequest,
 )
 from app.serializers import storage_used_bytes, user_out
+from app.services.email import send_password_reset_email, send_verification_email
+from app.services.mfa import consume_recovery_code, verify_totp
+from app.services.runtime_config import decrypt_secret, get_setting
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -142,18 +156,51 @@ def register(
     enforce_rate_limit(request, "auth:register", 20, 900)
     settings = get_settings()
     email = _normalize_email(payload.email)
+    if not bool(get_setting(db, "signup_open", settings.signup_open)):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Registration is currently closed. Please try again later.",
+        )
+    invite_only = bool(get_setting(db, "invite_only", settings.invite_only))
+    invite: WorkspaceInvite | None = None
+    if invite_only or payload.invite_token:
+        if not payload.invite_token:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Registration is invite-only. Ask an administrator for an invite link.",
+            )
+        invite = db.scalar(
+            select(WorkspaceInvite).where(WorkspaceInvite.token_hash == hash_token(payload.invite_token))
+        )
+        now = utcnow()
+        if (
+            invite is None
+            or invite.accepted_at is not None
+            or (invite.expires_at is not None and invite.expires_at <= now)
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="This invite link is invalid or has expired.",
+            )
+        if invite.email.lower() != email:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="This invite was sent to a different email address.",
+            )
     existing = db.scalar(select(User.id).where(User.email == email))
     if existing is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="An account with this email already exists. Try signing in instead.",
         )
+    smtp_configured = bool(get_setting(db, "smtp_host", settings.smtp_host))
     user = User(
         email=email,
         password_hash=hash_password(payload.password),
         full_name=payload.full_name,
         preferences=Preferences().model_dump(),
         storage_quota_b=settings.default_storage_quota_bytes,
+        email_verified=not smtp_configured,
     )
     db.add(user)
     try:
@@ -164,9 +211,31 @@ def register(
             status_code=status.HTTP_409_CONFLICT,
             detail="An account with this email already exists. Try signing in instead.",
         )
-    return _auth_response(
+    if invite is not None:
+        invite.accepted_at = utcnow()
+        exists = db.get(WorkspaceMember, {"workspace_id": invite.workspace_id, "user_id": user.id})
+        if exists is None:
+            db.add(WorkspaceMember(workspace_id=invite.workspace_id, user_id=user.id, role=invite.role))
+    verify_token = None
+    if smtp_configured:
+        verify_token = generate_token(32)
+        db.add(
+            EmailVerificationToken(
+                user_id=user.id,
+                token_hash=hash_token(verify_token),
+                expires_at=utcnow() + timedelta(hours=24),
+            )
+        )
+    result = _auth_response(
         db, user, request, response, remember=payload.remember, status_code=status.HTTP_201_CREATED
     )
+    if verify_token:
+        verify_url = f"{settings.frontend_url}/verify-email?token={quote(verify_token)}"
+        send_verification_email(email, verify_url)
+        if not settings.is_production:
+            result["verify_token"] = verify_token
+            result["verify_url"] = verify_url
+    return result
 
 
 @router.post("/login")
@@ -189,6 +258,39 @@ def login(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=account_status_detail(user.status),
         )
+    settings = get_settings()
+    mfa = db.get(UserMfa, user.id)
+    if mfa is not None and mfa.enabled:
+        if not payload.mfa_code and not payload.recovery_code:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="mfa_required",
+                headers={"X-MFA-Required": "1"},
+            )
+        verified = False
+        if payload.mfa_code:
+            verified = verify_totp(decrypt_secret(mfa.secret_encrypted), payload.mfa_code)
+        elif payload.recovery_code:
+            verified, remaining = consume_recovery_code(mfa.recovery_codes_hashed or [], payload.recovery_code)
+            if verified:
+                mfa.recovery_codes_hashed = remaining
+                mfa.updated_at = utcnow()
+        if not verified:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="That authenticator code isn't valid. Try again or use a recovery code.",
+            )
+    else:
+        enforced = {
+            r.strip()
+            for r in str(get_setting(db, "enforce_mfa_roles", settings.enforce_mfa_roles) or "").split(",")
+            if r.strip()
+        }
+        if enforced and ((user.role or "user") in enforced or "*" in enforced):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Two-factor authentication must be enabled for your role before signing in.",
+            )
     now = utcnow()
     user.last_login_at = now
     user.last_active_at = now
@@ -330,10 +432,14 @@ def forgot_password(
     db.commit()
 
     data: dict[str, Any] = {"message": generic}
-    if not settings.is_production:
+    smtp_configured = bool(get_setting(db, "smtp_host", settings.smtp_host))
+    reset_url = f"{settings.frontend_url}/reset-password?token={quote(token)}"
+    if smtp_configured:
+        send_password_reset_email(email, reset_url)
+    elif not settings.is_production:
         # Local-first mode has no email delivery configured; surface the link directly.
         data["reset_token"] = token
-        data["reset_url"] = f"{settings.frontend_url}/reset-password?token={quote(token)}"
+        data["reset_url"] = reset_url
         data["expires_in_minutes"] = RESET_TOKEN_TTL_MINUTES
     return data
 
@@ -370,6 +476,66 @@ def reset_password(
         session.revoked_at = now
     db.commit()
     return {"message": "Your password has been reset. Sign in with your new password."}
+
+
+@router.post("/verify-email/request")
+def request_email_verification(
+    db: Session = Depends(get_db), user: User = Depends(get_current_user)
+) -> dict[str, Any]:
+    settings = get_settings()
+    if user.email_verified:
+        return {"message": "Your email address is already verified.", "email_verified": True}
+    now = utcnow()
+    previous = db.scalars(
+        select(EmailVerificationToken).where(
+            EmailVerificationToken.user_id == user.id,
+            EmailVerificationToken.used_at.is_(None),
+        )
+    ).all()
+    for row in previous:
+        row.used_at = now
+    token = generate_token(32)
+    db.add(
+        EmailVerificationToken(
+            user_id=user.id,
+            token_hash=hash_token(token),
+            expires_at=now + timedelta(hours=24),
+        )
+    )
+    db.commit()
+    verify_url = f"{settings.frontend_url}/verify-email?token={quote(token)}"
+    data: dict[str, Any] = {"message": "Verification email sent. Check your inbox.", "email_verified": False}
+    if send_verification_email(user.email, verify_url):
+        return data
+    if not settings.is_production:
+        data["verify_token"] = token
+        data["verify_url"] = verify_url
+    return data
+
+
+@router.post("/verify-email")
+def verify_email(payload: VerifyEmailRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
+    now = utcnow()
+    row = db.scalar(
+        select(EmailVerificationToken).where(
+            EmailVerificationToken.token_hash == hash_token(payload.token)
+        )
+    )
+    if row is None or row.used_at is not None or row.expires_at <= now:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This verification link is invalid or has expired. Request a new one.",
+        )
+    user = db.get(User, row.user_id)
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Account not found.")
+    user.email_verified = True
+    if user.status == "pending_verification":
+        user.status = "active"
+    user.updated_at = now
+    row.used_at = now
+    db.commit()
+    return {"message": "Your email address has been verified.", "email_verified": True}
 
 
 # --------------------------------------------------------------------------- providers / OAuth

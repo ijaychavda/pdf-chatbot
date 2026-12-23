@@ -7,6 +7,7 @@ import {
   Check,
   Copy,
   CornerDownRight,
+  Gauge,
   RefreshCw,
   Sparkles,
   ThumbsDown,
@@ -117,6 +118,7 @@ function MessageItemImpl({
   actionsLocked = false,
 }: MessageItemProps) {
   const [copied, setCopied] = useState(false);
+  const [showWhy, setShowWhy] = useState(false);
   const copyTimer = useRef<number | null>(null);
 
   useEffect(
@@ -172,6 +174,22 @@ function MessageItemImpl({
             </span>
           ) : null}
           <ModelBadge model={streaming ? null : message.model_name} />
+          {!streaming && message.grounding && !isRefusal ? (
+            <span
+              className={cn(
+                "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold tabular",
+                message.grounding.evidence_confidence >= 0.7
+                  ? "bg-success-soft text-success"
+                  : message.grounding.evidence_confidence >= 0.45
+                    ? "bg-warning-soft text-warning"
+                    : "bg-danger-soft text-danger",
+              )}
+              title="Evidence confidence based on retrieval coverage and keyword match"
+            >
+              <Gauge className="size-3" />
+              {Math.round(message.grounding.evidence_confidence * 100)}% confidence
+            </span>
+          ) : null}
           {message.created_at && !streaming ? (
             <span className="text-[11.5px] text-faint tabular">{formatTime(message.created_at)}</span>
           ) : null}
@@ -320,6 +338,36 @@ function MessageItemImpl({
                 );
               })}
             </div>
+          </div>
+        ) : null}
+
+        {!streaming && message.grounding && !isRefusal ? (
+          <div className="mt-2.5">
+            <button
+              type="button"
+              aria-expanded={showWhy}
+              onClick={() => setShowWhy((value) => !value)}
+              className="press inline-flex items-center gap-1.5 rounded-full bg-fill px-2.5 py-1 text-[11.5px] font-semibold text-muted transition-colors hover:bg-accent-soft hover:text-accent"
+            >
+              <Gauge className="size-3.5" />
+              Why this answer?
+            </button>
+            {showWhy ? (
+              <div className="mt-2 grid grid-cols-2 gap-2 rounded-[14px] bg-fill/50 p-3 sm:grid-cols-5">
+                {[
+                  { label: "Evidence confidence", value: `${Math.round(message.grounding.evidence_confidence * 100)}%` },
+                  { label: "Coverage", value: `${Math.round(message.grounding.coverage * 100)}%` },
+                  { label: "Dense score", value: message.grounding.dense_score.toFixed(3) },
+                  { label: "Keyword score", value: message.grounding.keyword_score.toFixed(3) },
+                  { label: "Sources considered", value: String(message.grounding.sources_considered) },
+                ].map((metric) => (
+                  <div key={metric.label}>
+                    <p className="text-[10.5px] font-semibold uppercase tracking-[0.04em] text-faint">{metric.label}</p>
+                    <p className="mt-0.5 text-[13px] font-semibold tabular text-primary">{metric.value}</p>
+                  </div>
+                ))}
+              </div>
+            ) : null}
           </div>
         ) : null}
 

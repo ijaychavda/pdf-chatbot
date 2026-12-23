@@ -19,6 +19,8 @@ from app.models import (
     Conversation,
     ConversationDocument,
     Document,
+    Flashcard,
+    FlashcardDeck,
     Message,
     MessageCitation,
     QuizAttempt,
@@ -227,6 +229,15 @@ def export_account(db: Session = Depends(get_db), user: User = Depends(get_curre
     quizzes = db.scalars(
         select(QuizAttempt).where(QuizAttempt.user_id == user.id).order_by(QuizAttempt.started_at.asc())
     ).all()
+    decks = db.scalars(
+        select(FlashcardDeck).where(FlashcardDeck.user_id == user.id).order_by(FlashcardDeck.created_at.asc())
+    ).all()
+    cards = db.scalars(
+        select(Flashcard).where(Flashcard.user_id == user.id).order_by(Flashcard.created_at.asc())
+    ).all()
+    cards_by_deck: dict[str, list[Flashcard]] = {}
+    for card in cards:
+        cards_by_deck.setdefault(card.deck_id, []).append(card)
     payload = {
         "exported_at": datetime.now(timezone.utc).isoformat(),
         "user": user_out(db_user, used_bytes=storage_used_bytes(db, db_user.id)),
@@ -249,6 +260,29 @@ def export_account(db: Session = Depends(get_db), user: User = Depends(get_curre
                 "completed_at": iso(q.completed_at),
             }
             for q in quizzes
+        ],
+        "flashcard_decks": [
+            {
+                "id": deck.id,
+                "title": deck.title,
+                "description": deck.description,
+                "document_id": deck.document_id,
+                "created_at": iso(deck.created_at),
+                "cards": [
+                    {
+                        "id": card.id,
+                        "front": card.front,
+                        "back": card.back,
+                        "page_number": card.page_number,
+                        "interval_days": card.interval_days,
+                        "ease_factor": card.ease_factor,
+                        "repetitions": card.repetitions,
+                        "next_review_at": iso(card.next_review_at),
+                    }
+                    for card in cards_by_deck.get(deck.id, [])
+                ],
+            }
+            for deck in decks
         ],
     }
     body = json.dumps(payload, ensure_ascii=False, indent=2)

@@ -4,39 +4,56 @@ import logging
 import shutil
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from sqlalchemy import text
 
 from app.api import (
+    admin_ai,
+    admin_content,
+    admin_jobs,
+    admin_plans,
+    admin_platform,
     admin_system,
     admin_users,
     auth,
     collections,
+    compare,
     conversations,
     dashboard,
+    developer,
     documents,
+    flashcards,
     me,
+    mfa,
     public_config,
     saved,
     quiz,
+    search,
+    shares,
+    workspaces,
 )
 from app.core.config import get_settings
 from app.core.db import engine, init_db
 from app.core.middleware import SecurityMiddleware
+from app.core.observability import JsonFormatter, ObservabilityMiddleware, render_prometheus
 from app.core.storage import get_storage
 from app.services.ingestion import ingestion_manager
 
 logger = logging.getLogger("app")
 
 
-def configure_logging(level: str) -> None:
-    logging.basicConfig(
-        level=getattr(logging, level.upper(), logging.INFO),
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
+def configure_logging(level: str, *, json_logs: bool | None = None) -> None:
+    if json_logs is None:
+        json_logs = get_settings().log_json
+    handler = logging.StreamHandler()
+    if json_logs:
+        handler.setFormatter(JsonFormatter())
+    else:
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    logging.basicConfig(level=getattr(logging, level.upper(), logging.INFO), handlers=[handler], force=True)
     # Keep noisy third-party loggers quiet so document text never ends up in logs.
     for noisy in ("httpx", "httpcore", "openai", "botocore", "pdfminer", "pdfplumber", "uvicorn.access"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
@@ -45,8 +62,16 @@ def configure_logging(level: str) -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
-    configure_logging(settings.log_level)
+    configure_logging(settings.log_level, json_logs=settings.log_json)
     init_db()
+    try:
+        from app.core.db import SessionLocal
+        from app.services.runtime_config import apply_runtime_overrides
+
+        with SessionLocal() as _cfg_db:
+            apply_runtime_overrides(_cfg_db)
+    except Exception:
+        logger.exception("Could not apply runtime configuration overrides")
     try:
         ok, info = get_storage().health()
         if not ok:
@@ -95,6 +120,7 @@ def create_app() -> FastAPI:
     )
 
     app.add_middleware(SecurityMiddleware)
+    app.add_middleware(ObservabilityMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,
@@ -160,6 +186,22 @@ def create_app() -> FastAPI:
             "demo_enabled": not current.is_production,
         }
 
+    @app.get("/metrics", tags=["ops"])
+    @app.get(f"{settings.api_prefix}/metrics", tags=["ops"])
+    def metrics(request: Request) -> PlainTextResponse:
+        current = get_settings()
+        if not current.metrics_enabled:
+            raise HTTPException(status_code=404, detail="Metrics are disabled.")
+        token = current.metrics_token or ""
+        if token:
+            supplied = request.query_params.get("token", "")
+            auth = request.headers.get("authorization", "")
+            if auth.lower().startswith("bearer "):
+                supplied = auth[7:].strip()
+            if supplied != token:
+                raise HTTPException(status_code=403, detail="Invalid metrics token.")
+        return PlainTextResponse(render_prometheus(), media_type="text/plain; version=0.0.4")
+
     @app.get("/health", tags=["ops"])
     @app.get(f"{settings.api_prefix}/health", tags=["ops"])
     def health() -> dict:
@@ -186,7 +228,19 @@ def create_app() -> FastAPI:
     app.include_router(quiz.router, prefix=prefix)
     app.include_router(admin_users.router, prefix=prefix)
     app.include_router(admin_system.router, prefix=prefix)
+    app.include_router(admin_content.router, prefix=prefix)
+    app.include_router(admin_jobs.router, prefix=prefix)
+    app.include_router(admin_ai.router, prefix=prefix)
+    app.include_router(admin_plans.router, prefix=prefix)
+    app.include_router(admin_platform.router, prefix=prefix)
     app.include_router(public_config.router, prefix=prefix)
+    app.include_router(compare.router, prefix=prefix)
+    app.include_router(search.router, prefix=prefix)
+    app.include_router(flashcards.router, prefix=prefix)
+    app.include_router(shares.router, prefix=prefix)
+    app.include_router(workspaces.router, prefix=prefix)
+    app.include_router(developer.router, prefix=prefix)
+    app.include_router(mfa.router, prefix=prefix)
     return app
 
 

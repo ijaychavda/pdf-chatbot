@@ -11,6 +11,10 @@ Works with **zero API keys** — local embeddings and extractive quiz generation
 - **Quiz generator** — 5–30 questions, Easy / Medium / Hard / Mixed difficulty, MCQ / True-False / Short-answer / Mixed formats, optional countdown timer, keyboard shortcuts, server-side grading, explanations with page citations, topic breakdown, "Save mistakes" to the notebook, retake and "Try similar quiz".
 - **Saved notebook** — bookmark chat answers and quiz mistakes, tag and search them.
 - **History & dashboard** — conversation history, storage usage and study stats.
+- **Platform & admin suite** — Alembic migrations, RBAC (`user` / `moderator` / `admin` / `super_admin`), audit logs, user management, content moderation, ingestion jobs & storage hygiene, runtime AI/RAG settings, RAG playground, feedback triage, plans, feature flags, announcements, analytics, system health, Prometheus `/metrics`, JSON logs.
+- **Study suite** — SM-2 spaced-repetition flashcards (generated from documents, notes, or missed quiz answers with Anki CSV export), quiz progress/resume, weak-area drills, study analytics, notes editor with Markdown/PDF/Anki export, slash-command prompt library, evidence confidence and "Why this answer?" grounding panel.
+- **Document intelligence** — comparison matrix with cell citations and MD/CSV/PDF export, global scoped search, document summaries/insights/starter questions, bbox PDF highlights, multi-format upload (PDF, DOCX, PPTX, XLSX, TXT, MD, CSV), URL import with SSRF protection, document versions.
+- **Collaboration & security** — share links with passwords/expiry/view counts, team workspaces with roles and invites, TOTP two-factor auth with recovery codes, email verification, SMTP reset/verification mail, API keys, signed webhooks, optional Redis rate limiting/ingestion queue.
 - **iOS-inspired UI** — Tailwind CSS v4, motion animations, command palette (`⌘K`), responsive mobile tab bar.
 
 ## Tech stack
@@ -18,7 +22,8 @@ Works with **zero API keys** — local embeddings and extractive quiz generation
 | Layer | Stack |
 | --- | --- |
 | Frontend | Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS v4, motion, react-pdf |
-| Backend | FastAPI, SQLAlchemy 2, SQLite (Postgres + pgvector optional), PyMuPDF, pdfplumber, argon2-cffi, PyJWT |
+| Backend | FastAPI, SQLAlchemy 2, Alembic, SQLite (PostgreSQL + pgvector optional), PyMuPDF, pdfplumber, argon2-cffi, PyJWT, optional Redis |
+| Deployment | Docker Compose (web + api + PostgreSQL/pgvector + Redis), see [DEPLOYMENT.md](DEPLOYMENT.md) |
 | Retrieval | Local dense embeddings + BM25 keyword search, reciprocal-rank fusion; optional OpenAI-compatible LLM / embeddings; optional Tesseract OCR |
 
 ## Project structure

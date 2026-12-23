@@ -28,6 +28,27 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
     log_level: str = "INFO"
     maintenance_mode: bool = False
+    signup_open: bool = True
+    invite_only: bool = False
+    enforce_mfa_roles: str = ""
+    log_json: bool = False
+    metrics_enabled: bool = True
+    metrics_token: str = ""
+    redis_url: str = ""
+    embedding_backend: str = "hash"  # hash | local_model
+    local_embedding_model: str = ""
+    reranker_enabled: bool = False
+    reranker_model: str = ""
+    url_import_timeout_s: int = 15
+    url_import_max_bytes: int = 26214400
+
+    # SMTP / email (optional; local-first mode logs emails instead)
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from: str = "no-reply@pdfchat.local"
+    smtp_tls: bool = True
 
     # Auth / sessions
     secret_key: str = "dev-only-change-me-in-production-7f3b4c1e9a2d"
@@ -52,7 +73,7 @@ class Settings(BaseSettings):
     max_files_per_batch: int = 10
     default_storage_quota_mb: int = 500
     ingestion_workers: int = 2
-    ingestion_mode: str = "thread"  # thread | inline
+    ingestion_mode: str = "thread"  # thread | inline | redis (requires REDIS_URL)
     chunk_target_tokens: int = 600
     chunk_overlap_tokens: int = 100
 

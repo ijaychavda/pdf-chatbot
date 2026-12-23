@@ -36,6 +36,7 @@ export interface PdfHighlight {
   page: number;
   snippet: string;
   nonce: number;
+  bbox?: { boxes?: number[][]; rects?: number[][]; bbox?: number[]; page_width?: number; page_height?: number } | null;
 }
 
 export interface PdfViewerProps {
@@ -68,6 +69,7 @@ export function PdfViewerInner({
   const [pageNumber, setPageNumber] = useState(1);
   const [pageInput, setPageInput] = useState("1");
   const [zoom, setZoom] = useState(1);
+  const [pageDims, setPageDims] = useState<{ width: number; height: number } | null>(null);
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchInput, setSearchInput] = useState("");
@@ -99,6 +101,7 @@ export function PdfViewerInner({
     setFileData(null);
     setFileError(null);
     setNumPages(0);
+    setPageDims(null);
     setPageNumber(1);
     setPageInput("1");
     setZoom(1);
@@ -151,6 +154,17 @@ export function PdfViewerInner({
 
   const highlightPage =
     highlight && highlight.documentId === activeDocumentId ? Math.max(1, highlight.page || 1) : null;
+
+  const highlightBoxes =
+    highlight &&
+    highlight.documentId === activeDocumentId &&
+    highlightPage !== null &&
+    pageNumber === highlightPage &&
+    pageDims
+      ? (highlight.bbox?.boxes || highlight.bbox?.rects || (highlight.bbox?.bbox ? [highlight.bbox.bbox] : []))
+          .filter((box) => Array.isArray(box) && box.length === 4)
+          .slice(0, 24)
+      : [];
 
   // If the highlight targets a document that isn't active, ask the parent to switch.
   useEffect(() => {
@@ -481,12 +495,16 @@ export function PdfViewerInner({
               className="flex flex-col items-center"
             >
               {numPages > 0 ? (
-                <div className="overflow-hidden rounded-[6px] shadow-card">
+                <div className="relative overflow-hidden rounded-[6px] shadow-card">
                   <Page
                     pageNumber={Math.min(pageNumber, numPages)}
                     width={pageWidth}
                     renderAnnotationLayer
                     renderTextLayer
+                    onLoadSuccess={(page) => {
+                      const viewport = page.getViewport({ scale: 1 });
+                      setPageDims({ width: viewport.width, height: viewport.height });
+                    }}
                     customTextRenderer={(textItem) =>
                       highlightTextItem(
                         textItem.str ?? "",
@@ -503,6 +521,24 @@ export function PdfViewerInner({
                       </div>
                     }
                   />
+                  {highlightBoxes.length > 0 && pageDims ? (
+                    <div className="pointer-events-none absolute inset-0" aria-hidden>
+                      {highlightBoxes.map((box, index) => {
+                        const [x0, y0, x1, y1] = box;
+                        const left = Math.max(0, Math.min(100, (x0 / pageDims.width) * 100));
+                        const top = Math.max(0, Math.min(100, (y0 / pageDims.height) * 100));
+                        const width = Math.max(0.5, Math.min(100 - left, ((x1 - x0) / pageDims.width) * 100));
+                        const height = Math.max(0.5, Math.min(100 - top, ((y1 - y0) / pageDims.height) * 100));
+                        return (
+                          <span
+                            key={index}
+                            className="absolute rounded-[2px] bg-[#ffd60a]/45 ring-1 ring-[#c28b00]/50 mix-blend-multiply"
+                            style={{ left: `${left}%`, top: `${top}%`, width: `${width}%`, height: `${height}%` }}
+                          />
+                        );
+                      })}
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
             </Document>

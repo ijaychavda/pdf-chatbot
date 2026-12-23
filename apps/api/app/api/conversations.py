@@ -412,11 +412,16 @@ def _stream_response(
     regenerate: bool = False,
 ) -> StreamingResponse:
     enforce_rate_limit(request, "chat:stream", 120, 300, suffix=user_id)
+    from app.services.limits import enforce_daily_limit
+
     db = SessionLocal()
     try:
         conv = db.get(Conversation, conversation_id)
         if conv is None or conv.user_id != user_id:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found.")
+        chat_user = db.get(User, user_id)
+        if chat_user is not None:
+            enforce_daily_limit(db, chat_user, "chat")
     finally:
         db.close()
 
