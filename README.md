@@ -1,0 +1,128 @@
+# PDF Chatbot — Offline-First AI PDF Study & Chat Workspace
+
+An offline-first RAG (Retrieval-Augmented Generation) web app that turns your PDFs into a searchable knowledge base: chat with grounded, page-cited answers, organise your library, save notes, and generate exam-style quizzes (**MCQ**, **True/False**, **Short answer**) from your documents.
+
+Works with **zero API keys** — local embeddings and extractive quiz generation run on your machine. Optional OpenAI-compatible LLM / embedding endpoints can be configured for richer answers.
+
+## Features
+
+- **Library & collections** — upload PDFs, watch ingestion progress, preview documents, group them into collections.
+- **Grounded chat (SSE streaming)** — hybrid retrieval (local dense embeddings + BM25 keyword search, reciprocal-rank fusion), inline page citations, and refusal when the evidence is missing.
+- **Quiz generator** — 5–30 questions, Easy / Medium / Hard / Mixed difficulty, MCQ / True-False / Short-answer / Mixed formats, optional countdown timer, keyboard shortcuts, server-side grading, explanations with page citations, topic breakdown, "Save mistakes" to the notebook, retake and "Try similar quiz".
+- **Saved notebook** — bookmark chat answers and quiz mistakes, tag and search them.
+- **History & dashboard** — conversation history, storage usage and study stats.
+- **iOS-inspired UI** — Tailwind CSS v4, motion animations, command palette (`⌘K`), responsive mobile tab bar.
+
+## Tech stack
+
+| Layer | Stack |
+| --- | --- |
+| Frontend | Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS v4, motion, react-pdf |
+| Backend | FastAPI, SQLAlchemy 2, SQLite (Postgres + pgvector optional), PyMuPDF, pdfplumber, argon2-cffi, PyJWT |
+| Retrieval | Local dense embeddings + BM25 keyword search, reciprocal-rank fusion; optional OpenAI-compatible LLM / embeddings; optional Tesseract OCR |
+
+## Project structure
+
+```
+.
+├── apps
+│   ├── api                  # FastAPI backend
+│   │   ├── app
+│   │   │   ├── api          # Route modules (auth, documents, conversations, quiz, saved, …)
+│   │   │   ├── core         # Config, DB, security, middleware, storage, rate limiting
+│   │   │   └── services     # Ingestion, retrieval, RAG, quiz generator, embeddings, export
+│   │   ├── tests            # pytest suite
+│   │   ├── data             # Local SQLite DB + uploads (git-ignored, auto-created)
+│   │   └── run.py           # Uvicorn entry point
+│   └── web                  # Next.js frontend
+│       └── src
+│           ├── app          # Routes: (auth), (app)/dashboard, library, chat, quiz, saved, …
+│           ├── components   # UI kit, layout, chat, quiz, pdf, collections
+│           └── lib          # API client, types, formatting helpers
+└── README.md
+```
+
+## Getting started
+
+### Prerequisites
+
+- Python 3.12+
+- Node.js 20+ and npm
+
+### 1. Backend (API)
+
+```bash
+cd apps/api
+python -m venv .venv
+# Windows: .venv\Scripts\activate
+source .venv/bin/activate
+pip install -r requirements.txt
+python run.py
+```
+
+- API: <http://127.0.0.1:8000> · Swagger docs: <http://127.0.0.1:8000/docs>
+- On first start the demo workspace is seeded automatically (sample PDFs, collections, conversations and a demo account).
+
+### 2. Frontend (Web)
+
+```bash
+cd apps/web
+npm install
+npm run dev
+```
+
+- App: <http://localhost:3000>
+- `/backend/*` is proxied to `http://127.0.0.1:8000` (override with `API_PROXY_TARGET`).
+
+### Demo account
+
+| Email | Password |
+| --- | --- |
+| `demo@pdfchat.app` | `Demo1234!` |
+
+On the login page, click **Use demo** to fill these credentials.
+
+## Configuration
+
+Settings are read from environment variables or `.env` files at the repository root / `apps/api/.env`. Every setting has a sensible local default.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `ENVIRONMENT` | `development` | Set to `production` to disable demo seeding |
+| `SECRET_KEY` | dev placeholder | JWT signing key — change in production |
+| `DATABASE_URL` | SQLite `apps/api/data/pdfchat.db` | SQLAlchemy database URL |
+| `DATA_DIR` | `apps/api/data` | Uploaded files and storage root |
+| `CORS_ORIGINS` / `FRONTEND_URL` | `http://localhost:3000` | Frontend origin(s) |
+| `SEED_DEMO_ON_STARTUP` | `true` | Seed the sample workspace on startup |
+| `DEMO_EMAIL` / `DEMO_PASSWORD` | `demo@pdfchat.app` / `Demo1234!` | Demo account credentials |
+| `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` | empty | Optional OpenAI-compatible chat model (empty = local extractive mode) |
+| `EMBEDDING_BASE_URL` / `EMBEDDING_API_KEY` / `EMBEDDING_MODEL` | empty | Optional embeddings endpoint |
+| `STORAGE_BACKEND` | `local` | `local` or `s3` |
+| `OAUTH_GOOGLE_CLIENT_ID` / `OAUTH_GOOGLE_CLIENT_SECRET` | empty | Optional Google OAuth (scaffolded, not wired end-to-end) |
+
+## Quiz generator
+
+- Questions are **generated locally** from your indexed PDF chunks — no API key needed — and every question carries a source document + page citation.
+- `mixed` format follows an exam-style split: roughly 50% multiple choice, 25% true/false and 25% short answer.
+- Answers are graded **server-side** (one submission per attempt); the passing score is 70%.
+- Optional timer: 1 minute per question; the quiz auto-submits when time runs out. Answers and the deadline are stored in `localStorage` so a page reload does not lose progress.
+- **Save mistakes** writes a markdown review note to the Saved notebook with `quiz` and `mistakes` tags.
+
+## Testing
+
+```bash
+# API test suite
+cd apps/api
+.venv\Scripts\python.exe -m pytest        # Windows
+# or: .venv/bin/python -m pytest
+
+# Frontend typecheck
+cd apps/web
+npm run typecheck
+```
+
+## Known limitations
+
+- Google OAuth is scaffolded but not wired end-to-end; Apple sign-in returns 501.
+- The local quiz generator is extractive: distractors are template-generated and very small documents (few chunks) yield fewer questions.
+- OCR for scanned PDFs uses Tesseract when it is installed on the machine.

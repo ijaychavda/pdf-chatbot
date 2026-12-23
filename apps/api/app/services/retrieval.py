@@ -1,0 +1,405 @@
+from __future__ import annotations
+
+import math
+import re
+from collections import Counter
+from dataclasses import dataclass, field
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.core.config import get_settings
+from app.models import Document, DocumentChunk
+from app.services.embeddings import cosine_similarity, get_embedder
+from app.services.text import content_terms, query_terms, split_sentences, tokenize, truncate
+
+
+@dataclass
+class RetrievedChunk:
+    chunk_id: str
+    document_id: str
+    document_name: str
+    document_title: str
+    page_number: int
+    section_title: str | None
+    content: str
+    snippet: str = ""
+    dense_score: float = 0.0
+    keyword_score: float = 0.0
+    rrf_score: float = 0.0
+    score: float = 0.0
+    coverage: float = 0.0
+    dense_rank: int | None = None
+    keyword_rank: int | None = None
+
+    def as_source(self, num: int) -> dict:
+        return {
+            "num": num,
+            "chunk_id": self.chunk_id,
+            "document_id": self.document_id,
+            "document_name": self.document_name,
+            "document_title": self.document_title,
+            "page": self.page_number,
+            "section": self.section_title,
+            "snippet": self.snippet,
+            "score": round(self.score, 5),
+        }
+
+
+@dataclass
+class RetrievalResult:
+    chunks: list[RetrievedChunk] = field(default_factory=list)
+    sufficient_evidence: bool = False
+    best_dense: float = 0.0
+    best_keyword: float = 0.0
+    keyword_hit: bool = False
+    best_coverage: float = 0.0
+    terms: list[str] = field(default_factory=list)
+
+
+def _searchable_text(content: str) -> str:
+    # Remove markdown table delimiter noise so BM25 focuses on real tokens.
+    return re.sub(r"\|\s*-{3,}\s*", " ", content or "")
+
+
+def _bm25_scores(texts: dict[str, str], terms: list[str], top_k: int) -> list[tuple[str, float]]:
+    if not terms or not texts:
+        return []
+    tokenized = {cid: tokenize(_searchable_text(text)) for cid, text in texts.items()}
+    n_docs = len(tokenized)
+    avgdl = sum(len(t) for t in tokenized.values()) / max(1, n_docs)
+    df: Counter[str] = Counter()
+    tfs: dict[str, Counter[str]] = {}
+    for cid, tokens in tokenized.items():
+        tf = Counter(tokens)
+        tfs[cid] = tf
+        for term in set(terms):
+            if tf.get(term, 0) > 0:
+                df[term] += 1
+    k1, b = 1.5, 0.75
+    scored: list[tuple[str, float]] = []
+    query_unique = list(dict.fromkeys(terms))
+    for cid, tf in tfs.items():
+        dl = len(tokenized[cid])
+        if dl == 0:
+            continue
+        score = 0.0
+        for term in query_unique:
+            f = tf.get(term, 0)
+            if not f:
+                continue
+            idf = math.log(1 + (n_docs - df[term] + 0.5) / (df[term] + 0.5))
+            denom = f + k1 * (1 - b + b * dl / max(1.0, avgdl))
+            score += idf * (f * (k1 + 1) / denom)
+        if score > 0:
+            scored.append((cid, score))
+    scored.sort(key=lambda item: item[1], reverse=True)
+    return scored[:top_k]
+
+
+def _dense_local(
+    chunks: list[tuple[str, list[float] | None, str | None]],
+    query_vector: list[float],
+    active_model: str,
+    top_k: int,
+) -> list[tuple[str, float]]:
+    scored: list[tuple[str, float]] = []
+    for cid, embedding, model_id in chunks:
+        if embedding is None or model_id != active_model:
+            continue
+        scored.append((cid, cosine_similarity(query_vector, embedding)))
+    scored.sort(key=lambda item: item[1], reverse=True)
+    return scored[:top_k]
+
+
+def best_snippet(content: str, query: str, limit: int = 300) -> str:
+    """Pick the most query-relevant sentence(s) as the verbatim citation snippet."""
+    plain = re.sub(r"\n{2,}", "\n", content or "").strip()
+    if not plain:
+        return ""
+    plain = re.sub(r"\|?\s*:?-{3,}:?\s*\|?", " ", plain)
+    plain = re.sub(r"\s*\|\s*", " · ", plain)
+    plain = re.sub(r"[ \t]+", " ", plain)
+    q_terms = query_terms(query)
+    sentences = split_sentences(plain) or [plain]
+    best_idx = 0
+    best_score = -1.0
+    for idx, sentence in enumerate(sentences):
+        s_terms = content_terms(sentence)
+        overlap = len(q_terms & s_terms)
+        density = overlap / max(1, len(s_terms) ** 0.5)
+        if overlap > best_score or (overlap == best_score and density > 0.01):
+            best_score, best_idx = overlap, idx
+    chosen = sentences[best_idx]
+    if best_score <= 0 and len(chosen) < 80 and best_idx + 1 < len(sentences):
+        chosen = f"{chosen} {sentences[best_idx + 1]}"
+    return truncate(chosen, limit)
+
+
+def _fuse(
+    dense: list[tuple[str, float]],
+    keyword: list[tuple[str, float]],
+    chunks_by_id: dict[str, RetrievedChunk],
+    rrf_k: int,
+    top_n: int,
+    max_per_doc: int,
+) -> list[RetrievedChunk]:
+    dense_rank = {cid: idx + 1 for idx, (cid, _) in enumerate(dense)}
+    keyword_rank = {cid: idx + 1 for idx, (cid, _) in enumerate(keyword)}
+    dense_score = dict(dense)
+    keyword_score = dict(keyword)
+
+    fused: list[RetrievedChunk] = []
+    for cid in set(dense_rank) | set(keyword_rank):
+        chunk = chunks_by_id.get(cid)
+        if chunk is None:
+            continue
+        score = 0.0
+        if cid in dense_rank:
+            score += 1.0 / (rrf_k + dense_rank[cid])
+        if cid in keyword_rank:
+            score += 1.0 / (rrf_k + keyword_rank[cid])
+        chunk.rrf_score = score
+        chunk.dense_score = dense_score.get(cid, 0.0)
+        chunk.keyword_score = keyword_score.get(cid, 0.0)
+        chunk.dense_rank = dense_rank.get(cid)
+        chunk.keyword_rank = keyword_rank.get(cid)
+        fused.append(chunk)
+
+    # Light heuristic rerank: reward agreement between both retrievers and exact term coverage.
+    for chunk in fused:
+        dual_bonus = 1.08 if (chunk.dense_rank and chunk.keyword_rank) else 1.0
+        chunk.score = chunk.rrf_score * dual_bonus * (1 + 0.25 * chunk.coverage)
+    fused.sort(key=lambda c: (c.score, c.coverage, c.dense_score), reverse=True)
+
+    # Multi-PDF diversity cap first; then backfill if fewer than top_n results.
+    doc_ids = {c.document_id for c in fused}
+    cap = top_n if len(doc_ids) <= 1 else max(1, max_per_doc)
+    selected: list[RetrievedChunk] = []
+    overflow: list[RetrievedChunk] = []
+    per_doc: Counter[str] = Counter()
+    for chunk in fused:
+        if per_doc[chunk.document_id] < cap:
+            selected.append(chunk)
+            per_doc[chunk.document_id] += 1
+            if len(selected) >= top_n:
+                break
+        else:
+            overflow.append(chunk)
+    if len(selected) < top_n:
+        selected.extend(overflow[: top_n - len(selected)])
+    selected.sort(key=lambda c: c.score, reverse=True)
+    return selected
+
+
+def _intent_sampling(rows, doc_ids: list[str], top_n: int, rrf_k: int) -> list[RetrievedChunk]:
+    """Pick representative chunks from each document (evenly spread through the file)."""
+    grouped: dict[str, list] = {doc_id: [] for doc_id in doc_ids}
+    for row in rows:
+        grouped.setdefault(row.document_id, []).append(row)
+    available = [doc_id for doc_id in doc_ids if grouped.get(doc_id)]
+    if not available:
+        return []
+    base_quota, remainder = divmod(top_n, len(available))
+    quota = max(1, base_quota)
+    picked: list[RetrievedChunk] = []
+    rank = 0
+    for doc_pos, doc_id in enumerate(available):
+        doc_rows = sorted(grouped[doc_id], key=lambda r: (r.page_number, r.id))
+        want = quota + (1 if doc_pos < remainder else 0)
+        if len(doc_rows) <= want:
+            selected = doc_rows
+        elif want == 1:
+            selected = [doc_rows[0]]
+        else:
+            indices = sorted({round(i * (len(doc_rows) - 1) / (want - 1)) for i in range(want)})
+            selected = [doc_rows[i] for i in indices]
+        for row in selected:
+            rank += 1
+            score = 1.0 / (rrf_k + rank)
+            picked.append(
+                RetrievedChunk(
+                    chunk_id=row.id,
+                    document_id=row.document_id,
+                    document_name=row.original_name,
+                    document_title=row.title,
+                    page_number=row.page_number,
+                    section_title=row.section_title,
+                    content=row.content,
+                    snippet=best_snippet(row.content, ""),
+                    dense_score=0.0,
+                    keyword_score=0.0,
+                    rrf_score=score,
+                    score=score,
+                    coverage=0.0,
+                )
+            )
+    return picked[:top_n]
+
+
+def required_term_matches(n_terms: int, min_fraction: float, min_matches: int) -> int:
+    """How many distinct query content terms must be supported to answer honestly.
+
+    - single-term queries: that term must appear;
+    - two-term queries: both terms (or strong semantic similarity) are expected;
+    - longer queries: at least `min_matches` terms and `min_fraction` of the query terms.
+    """
+    if n_terms <= 0:
+        return 0
+    if n_terms == 1:
+        return 1
+    if n_terms == 2:
+        return 2
+    return min(n_terms, max(min_matches, math.ceil(n_terms * min_fraction)))
+
+
+def retrieve(
+    db: Session,
+    *,
+    user_id: str,
+    query: str,
+    document_ids: list[str],
+    top_n: int | None = None,
+) -> RetrievalResult:
+    settings = get_settings()
+    doc_ids = list(dict.fromkeys(document_ids))
+    terms = tokenize(query)
+    content_q_terms = query_terms(query)
+    if not doc_ids:
+        return RetrievalResult(terms=terms)
+
+    embedder = get_embedder()
+    active_model = embedder.model_id
+    top_n = top_n or settings.rerank_top_n
+
+    base_query = (
+        select(
+            DocumentChunk.id,
+            DocumentChunk.document_id,
+            DocumentChunk.page_number,
+            DocumentChunk.section_title,
+            DocumentChunk.content,
+            DocumentChunk.embedding,
+            DocumentChunk.embedding_model,
+            Document.original_name,
+            Document.title,
+        )
+        .join(Document, Document.id == DocumentChunk.document_id)
+        .where(
+            DocumentChunk.user_id == user_id,
+            Document.user_id == user_id,
+            DocumentChunk.document_id.in_(doc_ids),
+        )
+    )
+    rows = db.execute(base_query).all()
+    if not rows:
+        return RetrievalResult(terms=terms, sufficient_evidence=False)
+
+    if not content_q_terms:
+        # Pure meta-instructions ("Summarize the selected documents", "Compare them"):
+        # sample chunks evenly across every scoped document instead of ranking by filler words.
+        chunks = _intent_sampling(rows, doc_ids, top_n, settings.rrf_k)
+        return RetrievalResult(chunks=chunks, sufficient_evidence=bool(chunks), terms=[])
+
+    query_vector = embedder.embed_query(query)
+    chunks_by_id: dict[str, RetrievedChunk] = {}
+    texts: dict[str, str] = {}
+    local_vecs: list[tuple[str, list[float] | None, str | None]] = []
+    for row in rows:
+        chunk = RetrievedChunk(
+            chunk_id=row.id,
+            document_id=row.document_id,
+            document_name=row.original_name,
+            document_title=row.title,
+            page_number=row.page_number,
+            section_title=row.section_title,
+            content=row.content,
+        )
+        chunk.coverage = (
+            len(content_q_terms & content_terms(row.content)) / max(1, len(content_q_terms))
+            if content_q_terms
+            else 0.0
+        )
+        chunks_by_id[row.id] = chunk
+        texts[row.id] = row.content
+        local_vecs.append((row.id, row.embedding, row.embedding_model))
+
+    if settings.is_postgres:
+        distance = DocumentChunk.embedding.cosine_distance(query_vector)
+        dense_stmt = (
+            select(DocumentChunk.id, (1 - distance).label("score"))
+            .where(
+                DocumentChunk.user_id == user_id,
+                DocumentChunk.document_id.in_(doc_ids),
+                DocumentChunk.embedding_model == active_model,
+                DocumentChunk.embedding.is_not(None),
+            )
+            .order_by(distance.asc())
+            .limit(settings.dense_top_k)
+        )
+        dense = [(r.id, float(r.score)) for r in db.execute(dense_stmt).all()]
+
+        query_ts = func.websearch_to_tsquery("english", query)
+        tsv = func.to_tsvector("english", DocumentChunk.content)
+        kw_stmt = (
+            select(DocumentChunk.id, func.ts_rank_cd(tsv, query_ts).label("score"))
+            .where(
+                DocumentChunk.user_id == user_id,
+                DocumentChunk.document_id.in_(doc_ids),
+                tsv.op("@@")(query_ts),
+            )
+            .order_by(func.ts_rank_cd(tsv, query_ts).desc())
+            .limit(settings.keyword_top_k)
+        )
+        keyword = [(r.id, float(r.score)) for r in db.execute(kw_stmt).all() if float(r.score) > 0]
+    else:
+        dense = _dense_local(local_vecs, query_vector, active_model, settings.dense_top_k)
+        keyword = _bm25_scores(texts, terms, settings.keyword_top_k)
+
+    # If the embedding provider/model changed, dense search may be empty while keyword search
+    # still works. This keeps documents usable until the user re-indexes them.
+    fused = _fuse(
+        dense,
+        keyword,
+        chunks_by_id,
+        rrf_k=settings.rrf_k,
+        top_n=top_n,
+        max_per_doc=settings.max_chunks_per_doc,
+    )
+    for chunk in fused:
+        chunk.snippet = best_snippet(chunk.content, query)
+
+    best_dense = dense[0][1] if dense else 0.0
+    best_keyword = keyword[0][1] if keyword else 0.0
+    best_coverage = max((c.coverage for c in fused), default=0.0)
+    keyword_hit = bool(keyword)
+
+    n_terms = len(content_q_terms)
+    required = required_term_matches(n_terms, settings.min_keyword_coverage, settings.min_evidence_matches)
+    matched_best = int(best_coverage * n_terms + 0.5)
+    # Evidence may legitimately be spread across the top passages, so also score the union
+    # of query terms covered by the best few chunks.
+    union_terms: set[str] = set()
+    for chunk in fused[:4]:
+        union_terms |= content_q_terms & content_terms(chunk.content)
+    matched_union = len(union_terms)
+
+    dense_threshold = settings.min_evidence_score if settings.embedding_mode == "local" else 0.3
+    strong_dense = best_dense >= dense_threshold
+    if settings.embedding_mode == "local":
+        # The local embedder is lexical; a dense score without any shared term is hash noise.
+        dense_support = strong_dense and matched_union >= 1
+    else:
+        dense_support = strong_dense
+    keyword_support = keyword_hit and (matched_best >= required or matched_union >= required)
+    sufficient = bool(fused) and (keyword_support or dense_support)
+
+    return RetrievalResult(
+        chunks=fused,
+        sufficient_evidence=sufficient,
+        best_dense=best_dense,
+        best_keyword=best_keyword,
+        keyword_hit=keyword_hit,
+        best_coverage=best_coverage,
+        terms=terms,
+    )

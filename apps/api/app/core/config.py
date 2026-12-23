@@ -1,0 +1,154 @@
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+API_DIR = Path(__file__).resolve().parents[2]
+ROOT_DIR = API_DIR.parents[1]
+
+
+class Settings(BaseSettings):
+    """Runtime configuration loaded from environment variables / .env files."""
+
+    model_config = SettingsConfigDict(
+        env_file=(ROOT_DIR / ".env", API_DIR / ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    # Application
+    app_name: str = "PDF Chatbot (RAG)"
+    environment: str = "development"
+    api_prefix: str = "/api/v1"
+    frontend_url: str = "http://localhost:3000"
+    cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
+    log_level: str = "INFO"
+
+    # Auth / sessions
+    secret_key: str = "dev-only-change-me-in-production-7f3b4c1e9a2d"
+    access_token_expire_minutes: int = 30
+    refresh_token_expire_days: int = 30
+    cookie_secure: bool = False
+    rate_limit_enabled: bool = True
+
+    # Database / storage
+    database_url: str = f"sqlite:///{(API_DIR / 'data' / 'pdfchat.db').as_posix()}"
+    data_dir: str = str(API_DIR / "data")
+    storage_backend: str = "local"  # local | s3
+    s3_endpoint_url: str | None = None
+    s3_access_key_id: str | None = None
+    s3_secret_access_key: str | None = None
+    s3_bucket: str = "pdfchat"
+    s3_region: str = "us-east-1"
+
+    # Uploads / ingestion
+    max_file_mb: int = 50
+    max_pages: int = 500
+    max_files_per_batch: int = 10
+    default_storage_quota_mb: int = 500
+    ingestion_workers: int = 2
+    ingestion_mode: str = "thread"  # thread | inline
+    chunk_target_tokens: int = 600
+    chunk_overlap_tokens: int = 100
+
+    # AI provider (all optional). Any OpenAI-compatible endpoint works.
+    llm_base_url: str = ""
+    llm_api_key: str = ""
+    llm_model: str = ""
+    embedding_base_url: str = ""
+    embedding_api_key: str = ""
+    embedding_model: str = ""
+    embedding_dim: int = 1536
+    ocr_model: str = ""
+    ocr_base_url: str = ""
+    ocr_api_key: str = ""
+    local_stream_delay_ms: int = 14
+
+    # Retrieval tuning
+    dense_top_k: int = 25
+    keyword_top_k: int = 25
+    rrf_k: int = 60
+    rerank_top_n: int = 8
+    max_chunks_per_doc: int = 3
+    min_evidence_score: float = 0.16
+    min_keyword_coverage: float = 0.4
+    min_evidence_matches: int = 2
+
+    # Optional OAuth (left unset in local-first mode; endpoints degrade gracefully)
+    oauth_google_client_id: str = ""
+    oauth_google_client_secret: str = ""
+    oauth_apple_client_id: str = ""
+
+    # Demo / seeding
+    seed_demo_on_startup: bool = True
+    demo_email: str = "demo@pdfchat.app"
+    demo_password: str = "Demo1234!"
+    version: str = "1.0.0"
+
+    @property
+    def is_production(self) -> bool:
+        return self.environment.lower() in {"production", "prod"}
+
+    @property
+    def is_postgres(self) -> bool:
+        return self.database_url.startswith("postgresql")
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def max_file_bytes(self) -> int:
+        return self.max_file_mb * 1024 * 1024
+
+    @property
+    def default_storage_quota_bytes(self) -> int:
+        return self.default_storage_quota_mb * 1024 * 1024
+
+    @property
+    def data_path(self) -> Path:
+        path = Path(self.data_dir)
+        if not path.is_absolute():
+            path = API_DIR / path
+        return path
+
+    @property
+    def upload_path(self) -> Path:
+        return self.data_path / "uploads"
+
+    @property
+    def llm_enabled(self) -> bool:
+        return bool(self.llm_base_url and self.llm_api_key and self.llm_model)
+
+    @property
+    def provider_embedding_enabled(self) -> bool:
+        base = self.embedding_base_url or self.llm_base_url
+        key = self.embedding_api_key or self.llm_api_key
+        return bool(base and key and self.embedding_model)
+
+    @property
+    def ocr_provider_enabled(self) -> bool:
+        base = self.ocr_base_url or self.llm_base_url or self.embedding_base_url
+        key = self.ocr_api_key or self.llm_api_key or self.embedding_api_key
+        return bool(base and key and self.ocr_model)
+
+    @property
+    def ai_mode(self) -> str:
+        if self.llm_enabled:
+            return "provider"
+        return "local"
+
+    @property
+    def embedding_mode(self) -> str:
+        if self.provider_embedding_enabled:
+            return "provider"
+        return "local"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

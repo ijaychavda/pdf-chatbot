@@ -1,0 +1,178 @@
+from __future__ import annotations
+
+import logging
+import shutil
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy import text
+
+from app.api import auth, collections, conversations, dashboard, documents, me, saved, quiz
+from app.core.config import get_settings
+from app.core.db import engine, init_db
+from app.core.middleware import SecurityMiddleware
+from app.core.storage import get_storage
+from app.services.ingestion import ingestion_manager
+
+logger = logging.getLogger("app")
+
+
+def configure_logging(level: str) -> None:
+    logging.basicConfig(
+        level=getattr(logging, level.upper(), logging.INFO),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    # Keep noisy third-party loggers quiet so document text never ends up in logs.
+    for noisy in ("httpx", "httpcore", "openai", "botocore", "pdfminer", "pdfplumber", "uvicorn.access"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    settings = get_settings()
+    configure_logging(settings.log_level)
+    init_db()
+    try:
+        ok, info = get_storage().health()
+        if not ok:
+            logger.warning("Storage backend is not ready: %s", info)
+    except Exception:
+        logger.exception("Storage backend health check failed")
+    try:
+        recovered = ingestion_manager.recover_pending()
+        if recovered:
+            logger.info("Re-queued %d interrupted ingestion job(s)", recovered)
+    except Exception:
+        logger.exception("Could not recover pending ingestion jobs")
+    if settings.seed_demo_on_startup and not settings.is_production:
+        try:
+            from app.seed import seed_demo
+
+            result = seed_demo()
+            if result.get("created"):
+                logger.info(
+                    "Demo workspace seeded (%s documents, %s conversations)",
+                    result.get("documents_ready"),
+                    result.get("conversations"),
+                )
+        except Exception:
+            logger.exception("Demo seeding failed; continuing with an empty workspace")
+    logger.info(
+        "API ready · ai_mode=%s · embedding_mode=%s · db=%s",
+        settings.ai_mode,
+        settings.embedding_mode,
+        "postgresql" if settings.is_postgres else "sqlite",
+    )
+    yield
+    ingestion_manager.shutdown()
+
+
+def create_app() -> FastAPI:
+    settings = get_settings()
+    app = FastAPI(
+        title=settings.app_name,
+        version=settings.version,
+        description="Multi-PDF RAG chatbot API: auth, ingestion, hybrid retrieval, grounded SSE chat.",
+        lifespan=lifespan,
+        docs_url=None if settings.is_production else "/docs",
+        redoc_url=None,
+        openapi_url=None if settings.is_production else "/openapi.json",
+    )
+
+    app.add_middleware(SecurityMiddleware)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origin_list,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+        expose_headers=["Content-Disposition"],
+    )
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+        errors = exc.errors()
+        parts: list[str] = []
+        detailed: list[dict[str, str]] = []
+        for err in errors:
+            loc = [str(p) for p in err.get("loc", []) if p not in {"body", "query", "path", "form"}]
+            msg = str(err.get("msg", "Invalid value.")).replace("Value error, ", "")
+            field = ".".join(loc)
+            parts.append(f"{field}: {msg}" if field else msg)
+            detailed.append({"field": ".".join(str(p) for p in err.get("loc", [])), "message": msg})
+        return JSONResponse(
+            status_code=422,
+            content={"detail": parts[0] if parts else "Please check the submitted values.", "errors": detailed},
+        )
+
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+        logger.exception("Unhandled error on %s %s", request.method, request.url.path)
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "Something went wrong on our side. Please try again."},
+        )
+
+    def _health_payload() -> dict:
+        current = get_settings()
+        db_kind = "postgresql" if current.is_postgres else "sqlite"
+        db_ok = True
+        try:
+            with engine.connect() as conn:
+                conn.execute(text("SELECT 1"))
+        except Exception:
+            db_ok = False
+        try:
+            storage_ok, _info = get_storage().health()
+        except Exception:
+            storage_ok = False
+        embedding_model = (
+            current.embedding_model
+            if current.provider_embedding_enabled
+            else f"local-hash-v1 ({current.embedding_dim}d)"
+        )
+        return {
+            "status": "ok" if (db_ok and storage_ok) else "degraded",
+            "version": current.version,
+            "environment": current.environment,
+            "database": db_kind if db_ok else "unavailable",
+            "storage": "ok" if storage_ok else "unavailable",
+            "ai_mode": current.ai_mode,
+            "llm_model": current.llm_model if current.llm_enabled else None,
+            "embedding_mode": current.embedding_mode,
+            "embedding_model": embedding_model,
+            "ocr_enabled": bool(shutil.which("tesseract") or current.ocr_provider_enabled),
+            "demo_enabled": not current.is_production,
+        }
+
+    @app.get("/health", tags=["ops"])
+    @app.get(f"{settings.api_prefix}/health", tags=["ops"])
+    def health() -> dict:
+        return _health_payload()
+
+    @app.get("/", tags=["ops"])
+    def root() -> dict:
+        return {
+            "name": settings.app_name,
+            "version": settings.version,
+            "api": settings.api_prefix,
+            "health": "/health",
+            "docs": None if settings.is_production else "/docs",
+        }
+
+    prefix = settings.api_prefix
+    app.include_router(auth.router, prefix=prefix)
+    app.include_router(me.router, prefix=prefix)
+    app.include_router(collections.router, prefix=prefix)
+    app.include_router(documents.router, prefix=prefix)
+    app.include_router(dashboard.router, prefix=prefix)
+    app.include_router(conversations.router, prefix=prefix)
+    app.include_router(saved.router, prefix=prefix)
+    app.include_router(quiz.router, prefix=prefix)
+    return app
+
+
+app = create_app()

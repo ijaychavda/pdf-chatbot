@@ -1,0 +1,530 @@
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import secrets
+from datetime import timedelta
+from typing import Any
+from urllib.parse import quote
+
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.api.deps import (
+    SESSION_EXPIRED_DETAIL,
+    client_ip,
+    device_label,
+    enforce_rate_limit,
+    find_active_refresh_session,
+)
+from app.core.config import get_settings
+from app.core.db import get_db
+from app.core.security import (
+    REFRESH_COOKIE,
+    clear_auth_cookies,
+    create_access_token,
+    decode_access_token,
+    generate_token,
+    hash_password,
+    hash_token,
+    password_needs_rehash,
+    set_auth_cookies,
+    verify_password,
+)
+from app.models import PasswordResetToken, User, UserSession, utcnow
+from app.schemas import (
+    ForgotPasswordRequest,
+    LoginRequest,
+    OAuthRequest,
+    Preferences,
+    RegisterRequest,
+    ResetPasswordRequest,
+)
+from app.serializers import storage_used_bytes, user_out
+
+router = APIRouter(prefix="/auth", tags=["auth"])
+
+# Google OAuth 2.0 endpoints
+GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
+GOOGLE_USERINFO_URL = "https://www.googleapis.com/oauth2/v3/userinfo"
+
+RESET_TOKEN_TTL_MINUTES = 30
+_RESET_INVALID_DETAIL = "This password reset link is invalid or has expired. Please request a new one."
+
+
+# --------------------------------------------------------------------------- session helpers
+
+
+def _normalize_email(email: str) -> str:
+    return (email or "").strip().lower()
+
+
+def _open_session(
+    db: Session,
+    user: User,
+    request: Request,
+    *,
+    remember: bool = True,
+    label: str | None = None,
+) -> tuple[str, str, Any]:
+    """Create a UserSession row and return (access_token, raw_refresh_token, expires_at)."""
+    settings = get_settings()
+    raw_refresh = generate_token(48)
+    days = settings.refresh_token_expire_days if remember else 1
+    expires_at = utcnow() + timedelta(days=days)
+    ua = request.headers.get("user-agent", "") if request is not None else ""
+    session = UserSession(
+        user_id=user.id,
+        refresh_token_hash=hash_token(raw_refresh),
+        device_label=label or device_label(ua),
+        user_agent=ua,
+        ip_address=client_ip(request) if request is not None else None,
+        expires_at=expires_at,
+    )
+    db.add(session)
+    db.flush()  # assign session.id before minting the access token
+    access_token = create_access_token(user.id, session.id, settings)
+    return access_token, raw_refresh, expires_at
+
+
+def _auth_response(
+    db: Session,
+    user: User,
+    request: Request,
+    response: Response,
+    *,
+    remember: bool = True,
+    label: str | None = None,
+    status_code: int = 200,
+) -> dict[str, Any]:
+    settings = get_settings()
+    access_token, raw_refresh, expires_at = _open_session(
+        db, user, request, remember=remember, label=label
+    )
+    db.commit()
+    db.refresh(user)
+    csrf = set_auth_cookies(
+        response,
+        access_token=access_token,
+        refresh_token=raw_refresh,
+        refresh_expires_at=expires_at,
+        settings=settings,
+    )
+    response.status_code = status_code
+    return {
+        "user": user_out(user, used_bytes=storage_used_bytes(db, user.id)),
+        "csrf_token": csrf,
+    }
+
+
+# --------------------------------------------------------------------------- email / password auth
+
+
+@router.post("/register", status_code=status.HTTP_201_CREATED)
+def register(
+    payload: RegisterRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    enforce_rate_limit(request, "auth:register", 20, 900)
+    settings = get_settings()
+    email = _normalize_email(payload.email)
+    existing = db.scalar(select(User.id).where(User.email == email))
+    if existing is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this email already exists. Try signing in instead.",
+        )
+    user = User(
+        email=email,
+        password_hash=hash_password(payload.password),
+        full_name=payload.full_name,
+        preferences=Preferences().model_dump(),
+        storage_quota_b=settings.default_storage_quota_bytes,
+    )
+    db.add(user)
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this email already exists. Try signing in instead.",
+        )
+    return _auth_response(
+        db, user, request, response, remember=payload.remember, status_code=status.HTTP_201_CREATED
+    )
+
+
+@router.post("/login")
+def login(
+    payload: LoginRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    enforce_rate_limit(request, "auth:login", 40, 900)
+    email = _normalize_email(payload.email)
+    user = db.scalar(select(User).where(User.email == email))
+    if user is None or not verify_password(payload.password, user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect email or password. Please check your details and try again.",
+        )
+    if user.password_hash and password_needs_rehash(user.password_hash):
+        user.password_hash = hash_password(payload.password)
+        user.updated_at = utcnow()
+    return _auth_response(db, user, request, response, remember=payload.remember)
+
+
+@router.post("/refresh")
+def refresh(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Rotate the refresh token and issue fresh auth cookies."""
+    raw_refresh = request.cookies.get(REFRESH_COOKIE)
+    session = find_active_refresh_session(db, raw_refresh)
+    if session is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=SESSION_EXPIRED_DETAIL,
+            headers={"WWW-Authenticate": "Cookie"},
+        )
+    user = db.get(User, session.user_id)
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=SESSION_EXPIRED_DETAIL)
+
+    # Rotate: revoke the presented session and issue a new one.
+    now = utcnow()
+    session.revoked_at = now
+    session.last_used_at = now
+    settings = get_settings()
+    raw_new = generate_token(48)
+    expires_at = now + timedelta(days=settings.refresh_token_expire_days)
+    new_session = UserSession(
+        user_id=user.id,
+        refresh_token_hash=hash_token(raw_new),
+        device_label=session.device_label,
+        user_agent=session.user_agent,
+        ip_address=client_ip(request),
+        expires_at=expires_at,
+    )
+    db.add(new_session)
+    db.flush()
+    access_token = create_access_token(user.id, new_session.id, settings)
+    db.commit()
+    db.refresh(user)
+    csrf = set_auth_cookies(
+        response,
+        access_token=access_token,
+        refresh_token=raw_new,
+        refresh_expires_at=expires_at,
+        settings=settings,
+    )
+    return {
+        "user": user_out(user, used_bytes=storage_used_bytes(db, user.id)),
+        "csrf_token": csrf,
+    }
+
+
+@router.post("/logout")
+def logout(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    now = utcnow()
+    revoked_any = False
+
+    raw_refresh = request.cookies.get(REFRESH_COOKIE)
+    if raw_refresh:
+        session = db.scalar(
+            select(UserSession).where(UserSession.refresh_token_hash == hash_token(raw_refresh))
+        )
+        if session is not None and session.revoked_at is None:
+            session.revoked_at = now
+            revoked_any = True
+
+    # Also revoke the session tied to the access cookie, if present.
+    access = request.cookies.get("pdfchat_access")
+    if access:
+        payload = decode_access_token(access)
+        if payload:
+            session = db.get(UserSession, payload.get("sid", ""))
+            if session is not None and session.revoked_at is None:
+                session.revoked_at = now
+                revoked_any = True
+
+    if revoked_any:
+        db.commit()
+    clear_auth_cookies(response)
+    return {"ok": True}
+
+
+@router.post("/forgot-password")
+def forgot_password(
+    payload: ForgotPasswordRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    enforce_rate_limit(request, "auth:forgot", 10, 900)
+    settings = get_settings()
+    email = _normalize_email(payload.email)
+    generic = "If an account exists for that email, we've sent a password reset link."
+    user = db.scalar(select(User).where(User.email == email))
+    if user is None or not user.password_hash:
+        return {"message": generic}
+
+    now = utcnow()
+    # Invalidate any older unused reset tokens for this account.
+    previous = db.scalars(
+        select(PasswordResetToken).where(
+            PasswordResetToken.user_id == user.id,
+            PasswordResetToken.used_at.is_(None),
+        )
+    ).all()
+    for old in previous:
+        old.used_at = now
+
+    token = generate_token(32)
+    db.add(
+        PasswordResetToken(
+            user_id=user.id,
+            token_hash=hash_token(token),
+            expires_at=now + timedelta(minutes=RESET_TOKEN_TTL_MINUTES),
+        )
+    )
+    db.commit()
+
+    data: dict[str, Any] = {"message": generic}
+    if not settings.is_production:
+        # Local-first mode has no email delivery configured; surface the link directly.
+        data["reset_token"] = token
+        data["reset_url"] = f"{settings.frontend_url}/reset-password?token={quote(token)}"
+        data["expires_in_minutes"] = RESET_TOKEN_TTL_MINUTES
+    return data
+
+
+@router.post("/reset-password")
+def reset_password(
+    payload: ResetPasswordRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    enforce_rate_limit(request, "auth:reset", 10, 900)
+    now = utcnow()
+    token_hash = hash_token(payload.token)
+    reset = db.scalar(
+        select(PasswordResetToken).where(PasswordResetToken.token_hash == token_hash)
+    )
+    if reset is None or reset.used_at is not None or reset.expires_at <= now:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=_RESET_INVALID_DETAIL)
+    user = db.get(User, reset.user_id)
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=_RESET_INVALID_DETAIL)
+
+    user.password_hash = hash_password(payload.password)
+    user.updated_at = now
+    reset.used_at = now
+    # Sign out every existing session after a password reset.
+    sessions = db.scalars(
+        select(UserSession).where(
+            UserSession.user_id == user.id,
+            UserSession.revoked_at.is_(None),
+        )
+    ).all()
+    for session in sessions:
+        session.revoked_at = now
+    db.commit()
+    return {"message": "Your password has been reset. Sign in with your new password."}
+
+
+# --------------------------------------------------------------------------- providers / OAuth
+
+
+@router.get("/providers")
+def providers(db: Session = Depends(get_db)) -> dict[str, Any]:
+    settings = get_settings()
+    demo = False
+    if not settings.is_production:
+        demo_user = db.scalar(select(User.id).where(User.email == settings.demo_email.lower()))
+        demo = demo_user is not None
+    return {
+        "google": bool(settings.oauth_google_client_id),
+        "apple": bool(settings.oauth_apple_client_id),
+        "demo": demo,
+    }
+
+
+@router.get("/callback/google")
+def google_callback(request: Request, response: Response, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Handle the Google OAuth callback after the user authorizes."""
+    settings = get_settings()
+    code = request.query_params.get("code")
+    if not code:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Missing authorization code from Google.",
+        )
+    return _google_exchange_code(db, code, request, response)
+
+
+@router.get("/callback/apple")
+def apple_callback(
+    request: Request, response: Response, db: Session = Depends(get_db)
+) -> dict[str, Any]:
+    """Apple OAuth callback - not implemented."""
+    raise HTTPException(
+        status_code=status.HTTP_501_NOT_IMPLEMENTED,
+        detail="Continue with Apple sign-in isn't configured on this deployment. Use email and password instead.",
+    )
+
+
+@router.post("/oauth/{provider}")
+def oauth(provider: str, payload: OAuthRequest, request: Request, response: Response, db: Session = Depends(get_db)) -> dict[str, Any]:
+    enforce_rate_limit(request, "auth:oauth", 30, 900)
+    if provider not in {"google", "apple"}:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unknown sign-in provider.")
+    settings = get_settings()
+    if provider == "apple":
+        raise HTTPException(
+            status_code=status.HTTP_501_NOT_IMPLEMENTED,
+            detail="Continue with Apple sign-in isn't configured on this deployment. Use email and password instead.",
+        )
+    if provider == "google":
+        return _google_initiate(request, response, db, settings)
+    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unknown sign-in provider.")
+
+
+def _google_initiate(request: Request, response: Response, db: Session, settings: Any) -> dict[str, Any]:
+    """Initiate Google OAuth 2.0 authorization code flow.
+
+    Returns an OAuth URL that the frontend should redirect the browser to.
+    After the user authorizes, Google redirects back to /auth/callback/google?code=...
+    """
+    # Generate PKCE code verifier and challenge
+    verifier = base64.urlsafe_b64encode(secrets.token_bytes(32)).rstrip(b"=").decode()
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+
+    redirect_uri = f"{settings.frontend_url}/auth/callback/google"
+
+    # Build query string manually
+    qs_parts = [
+        f"client_id={settings.oauth_google_client_id or 'demo-client-id'}",
+        f"redirect_uri={quote(redirect_uri, safe='')}",
+        "response_type=code",
+        "scope=openid profile email",
+        f"state={secrets.token_urlsafe(16)}",
+        f"code_challenge={challenge}",
+        "code_challenge_method=S256",
+    ]
+    auth_url = f"{GOOGLE_AUTH_URL}?" + "&".join(qs_parts)
+    return {"oauth_url": auth_url}
+
+
+def _google_exchange_code(
+    db: Session, code: str, request: Request, response: Response
+) -> dict[str, Any]:
+    """Exchange the Google authorization code for tokens and user info."""
+
+    async def _exchange() -> tuple[dict[str, Any], dict[str, Any]]:
+        settings = get_settings()
+        async with httpx.AsyncClient() as client:
+            # Step 1: Exchange the authorization code for tokens.
+            token_resp = await client.post(
+                GOOGLE_TOKEN_URL,
+                data={
+                    "code": code,
+                    "client_id": settings.oauth_google_client_id or "demo-client-id",
+                    "client_secret": settings.oauth_google_client_secret or "demo-client-secret",
+                    "redirect_uri": f"{settings.frontend_url}/auth/callback/google",
+                    "grant_type": "authorization_code",
+                },
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+                timeout=30.0,
+            )
+            if token_resp.status_code != 200:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Google token exchange failed. Please try again.",
+                )
+            tokens = token_resp.json()
+
+            # Step 2: Fetch the user profile.
+            userinfo_resp = await client.get(
+                GOOGLE_USERINFO_URL,
+                headers={"Authorization": f"Bearer {tokens['access_token']}"},
+                timeout=30.0,
+            )
+            if userinfo_resp.status_code != 200:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Google userinfo request failed.",
+                )
+            return tokens, userinfo_resp.json()
+
+    try:
+        tokens, userinfo = asyncio.run(_exchange())
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Could not reach Google to complete sign-in. Please try again.",
+        )
+
+    email = _normalize_email(userinfo.get("email", ""))
+    given_name = userinfo.get("given_name", "")
+    family_name = userinfo.get("family_name", "")
+    if not email:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Google did not return an email address."
+        )
+
+    settings = get_settings()
+    user = db.scalar(select(User).where(User.email == email))
+    if user is None:
+        user = User(
+            email=email,
+            password_hash=None,  # OAuth-only account; use forgot-password to set one
+            full_name=(f"{given_name} {family_name}".strip() or email)[:160],
+            avatar_url=userinfo.get("picture"),
+            preferences={**Preferences().model_dump(), "oauth_provider": "google"},
+            storage_quota_b=settings.default_storage_quota_bytes,
+        )
+        db.add(user)
+        db.flush()
+    else:
+        if given_name or family_name:
+            user.full_name = (f"{given_name} {family_name}".strip() or user.full_name)[:160]
+        if userinfo.get("picture"):
+            user.avatar_url = userinfo.get("picture")
+        prefs = dict(user.preferences or {})
+        prefs["oauth_provider"] = "google"
+        user.preferences = prefs
+        user.updated_at = utcnow()
+
+    access_token, raw_refresh, expires_at = _open_session(
+        db, user, request, label="Google OAuth"
+    )
+    db.commit()
+    db.refresh(user)
+    csrf = set_auth_cookies(
+        response,
+        access_token=access_token,
+        refresh_token=raw_refresh,
+        refresh_expires_at=expires_at,
+        settings=settings,
+    )
+    return {
+        "user": user_out(user, used_bytes=storage_used_bytes(db, user.id)),
+        "csrf_token": csrf,
+    }

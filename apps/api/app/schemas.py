@@ -1,0 +1,310 @@
+from __future__ import annotations
+
+import re
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+
+ScopeMode = Literal["selected", "collection", "all"]
+
+
+def _validate_password(value: str) -> str:
+    if len(value) < 8:
+        raise ValueError("Password must be at least 8 characters long.")
+    if len(value) > 128:
+        raise ValueError("Password must be at most 128 characters long.")
+    if not re.search(r"[A-Za-z]", value) or not re.search(r"\d", value):
+        raise ValueError("Password must include at least one letter and one number.")
+    return value
+
+
+# ---------------------------------------------------------------- Auth
+
+
+class RegisterRequest(BaseModel):
+    full_name: str = Field(min_length=2, max_length=100)
+    email: EmailStr
+    password: str = Field(min_length=8, max_length=128)
+    remember: bool = True
+
+    _validate_pw = field_validator("password")(_validate_password)
+
+    @field_validator("full_name")
+    @classmethod
+    def clean_name(cls, value: str) -> str:
+        cleaned = " ".join(value.split())
+        if len(cleaned) < 2:
+            raise ValueError("Please enter your full name.")
+        return cleaned
+
+
+class LoginRequest(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=1, max_length=128)
+    remember: bool = True
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str = Field(min_length=10)
+    password: str = Field(min_length=8, max_length=128)
+
+    _validate_pw = field_validator("password")(_validate_password)
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
+
+    _validate_pw = field_validator("new_password")(_validate_password)
+
+
+# ---------------------------------------------------------------- Preferences / me
+
+
+class Preferences(BaseModel):
+    theme: Literal["light", "dark", "system"] = "system"
+    accent: Literal["blue", "indigo", "violet", "teal", "orange", "pink"] = "blue"
+    density: Literal["comfortable", "compact"] = "comfortable"
+    response_style: Literal["concise", "balanced", "detailed"] = "balanced"
+    strict_grounding: bool = True
+    citation_count: int = Field(default=6, ge=3, le=10)
+    reduce_motion: bool = False
+
+
+class UserUpdateRequest(BaseModel):
+    full_name: str | None = Field(default=None, min_length=2, max_length=100)
+    avatar_url: str | None = Field(default=None, max_length=500)
+    preferences: dict[str, Any] | None = None
+
+    @field_validator("full_name")
+    @classmethod
+    def clean_full_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = " ".join(value.split())
+        if len(cleaned) < 2:
+            raise ValueError("Please enter your full name.")
+        return cleaned
+
+
+class DeleteAccountRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=128)
+
+
+# ---------------------------------------------------------------- Collections
+
+
+class CollectionCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    color: str = Field(default="#007AFF", pattern=r"^#[0-9A-Fa-f]{6}$")
+    icon: str = Field(default="folder", max_length=32)
+
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, value: str) -> str:
+        return " ".join(value.split())
+
+
+class CollectionUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    color: str | None = Field(default=None, pattern=r"^#[0-9A-Fa-f]{6}$")
+    icon: str | None = Field(default=None, max_length=32)
+
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, value: str | None) -> str | None:
+        return " ".join(value.split()) if value is not None else None
+
+
+# ---------------------------------------------------------------- Documents
+
+
+class DocumentUpdateRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=300)
+    collection_id: str | None = None
+    tags: list[str] | None = Field(default=None, max_length=20)
+
+
+class UnlockDocumentRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=256)
+
+
+# ---------------------------------------------------------------- Conversations
+
+
+class ConversationCreate(BaseModel):
+    title: str | None = Field(default=None, max_length=240)
+    scope_mode: ScopeMode = "selected"
+    collection_id: str | None = None
+    document_ids: list[str] = Field(default_factory=list, max_length=100)
+
+
+class ConversationUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=240)
+    scope_mode: ScopeMode | None = None
+    collection_id: str | None = None
+    document_ids: list[str] | None = Field(default=None, max_length=100)
+    is_pinned: bool | None = None
+    is_archived: bool | None = None
+
+
+class MessageCreate(BaseModel):
+    content: str = Field(min_length=1, max_length=8000)
+
+    @field_validator("content")
+    @classmethod
+    def strip_content(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Message cannot be empty.")
+        return cleaned
+
+
+class FeedbackRequest(BaseModel):
+    feedback: Literal[-1, 1] | None
+
+
+# ---------------------------------------------------------------- Saved notes
+
+
+class SavedNoteCreate(BaseModel):
+    message_id: str | None = None
+    title: str | None = Field(default=None, max_length=240)
+    content: str | None = Field(default=None, max_length=40000)
+    tags: list[str] = Field(default_factory=list, max_length=12)
+    citations: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class SavedNoteUpdate(BaseModel):
+    title: str | None = Field(default=None, max_length=240)
+    tags: list[str] | None = Field(default=None, max_length=12)
+
+
+# ---------------------------------------------------------------- Export
+
+
+class ExportRequest(BaseModel):
+    format: Literal["md", "txt", "pdf"] = "md"
+
+
+# ---------------------------------------------------------------- Ops
+
+
+class HealthOut(BaseModel):
+    status: str
+    version: str
+    environment: str
+    database: str
+    storage: str
+    ai_mode: str
+    llm_model: str | None = None
+    embedding_mode: str
+    embedding_model: str
+    ocr_enabled: bool
+
+
+class OAuthRequest(BaseModel):
+    provider: Literal["google", "apple"] | None = None
+    id_token: str | None = None
+    code: str | None = None
+
+
+# ---------------------------------------------------------------- Quiz
+
+
+class QuizConfig(BaseModel):
+    question_count: int = Field(default=10, ge=5, le=30)
+    difficulty: Literal["easy", "medium", "hard", "mixed"] = "medium"
+    question_type: Literal["mcq", "true_false", "short_answer", "mixed"] = "mcq"
+    include_timer: bool = False
+    source_scope: Literal["single_pdf", "all_pdfs", "collection"] = "all_pdfs"
+    selected_pdf_ids: list[str] = Field(default_factory=list, max_length=100)
+    collection_id: str | None = None
+
+
+class QuizSubmitRequest(BaseModel):
+    answers: dict[str, Any] = Field(default_factory=dict)
+
+
+class QuizQuestionPublic(BaseModel):
+    id: str
+    question: str
+    question_type: str
+    difficulty: str
+    options: dict[str, str] = Field(default_factory=dict)
+
+
+class QuizQuestionResult(BaseModel):
+    id: str
+    question: str
+    question_type: str
+    difficulty: str = "medium"
+    options: dict[str, str] = Field(default_factory=dict)
+    selected_answer: str | None = None
+    correct_answer: str = ""
+    is_correct: bool = False
+    explanation: str = ""
+    source_page: int | None = None
+    source_document: str | None = None
+    source_section: str | None = None
+
+
+class QuizTopicStat(BaseModel):
+    topic: str
+    correct: int
+    total: int
+
+
+class QuizResult(BaseModel):
+    attempt_id: str
+    score: int
+    total: int
+    percentage: float
+    passed: bool
+    time_taken_seconds: int
+    questions_details: list[QuizQuestionResult] = Field(default_factory=list)
+    topic_breakdown: list[QuizTopicStat] = Field(default_factory=list)
+
+
+class QuizAttemptOut(BaseModel):
+    quiz_id: str
+    config: QuizConfig
+    questions: list[QuizQuestionPublic] = Field(default_factory=list)
+    total_questions: int = 0
+    estimated_time_minutes: int = 0
+    status: str = "in_progress"
+    started_at: str | None = None
+    completed_at: str | None = None
+    created_at: str | None = None
+    result: QuizResult | None = None
+
+
+class QuizHistoryItem(BaseModel):
+    id: str
+    score: int
+    total: int
+    percentage: float
+    passed: bool
+    status: str
+    question_count: int = 0
+    source_titles: list[str] = Field(default_factory=list)
+    started_at: str | None = None
+    completed_at: str | None = None
+    time_taken_seconds: int | None = None
+
+
+class QuizHistoryResponse(BaseModel):
+    items: list[QuizHistoryItem] = Field(default_factory=list)
+    total: int = 0
+
+
+class QuizStats(BaseModel):
+    quizzes_taken: int = 0
+    average_score: float = 0.0
+    best_score: float = 0.0
+    questions_answered: int = 0
+    correct_answers: int = 0

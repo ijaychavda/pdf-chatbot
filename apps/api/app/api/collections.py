@@ -1,0 +1,143 @@
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import case, func, select, update
+from sqlalchemy.orm import Session
+
+from app.api.deps import get_current_user
+from app.core.db import get_db
+from app.models import Collection, Conversation as ConversationModel, Document, User
+from app.schemas import CollectionCreate, CollectionUpdate
+from app.serializers import collection_out, document_out
+
+router = APIRouter(prefix="/collections", tags=["collections"])
+
+
+def _get_collection(db: Session, user_id: str, collection_id: str) -> Collection:
+    collection = db.get(Collection, collection_id)
+    if collection is None or collection.user_id != user_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Collection not found.")
+    return collection
+
+
+def _ensure_unique_name(db: Session, user_id: str, name: str, *, exclude_id: str | None = None) -> None:
+    stmt = select(Collection.id).where(Collection.user_id == user_id, func.lower(Collection.name) == name.lower())
+    if exclude_id:
+        stmt = stmt.where(Collection.id != exclude_id)
+    if db.scalar(stmt) is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"You already have a collection named “{name}”.",
+        )
+
+
+@router.get("")
+def list_collections(db: Session = Depends(get_db), user: User = Depends(get_current_user)) -> dict[str, Any]:
+    ready = Document.status == "ready"
+    rows = db.execute(
+        select(
+            Collection,
+            func.count(Document.id).label("doc_count"),
+            func.coalesce(func.sum(case((ready, 1), else_=0)), 0).label("ready_count"),
+            func.coalesce(func.sum(case((ready, Document.page_count), else_=0)), 0).label("pages"),
+        )
+        .outerjoin(Document, Document.collection_id == Collection.id)
+        .where(Collection.user_id == user.id)
+        .group_by(Collection.id)
+        .order_by(Collection.created_at.asc())
+    ).all()
+    items = [
+        collection_out(c, document_count=doc_count, ready_count=ready_count, page_count=pages)
+        for c, doc_count, ready_count, pages in rows
+    ]
+    return {"items": items}
+
+
+@router.post("", status_code=status.HTTP_201_CREATED)
+def create_collection(
+    payload: CollectionCreate, db: Session = Depends(get_db), user: User = Depends(get_current_user)
+) -> dict[str, Any]:
+    _ensure_unique_name(db, user.id, payload.name)
+    collection = Collection(
+        user_id=user.id, name=payload.name, color=payload.color.upper(), icon=payload.icon or "folder"
+    )
+    db.add(collection)
+    db.commit()
+    db.refresh(collection)
+    return {"collection": collection_out(collection)}
+
+
+@router.get("/{collection_id}")
+def get_collection(
+    collection_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)
+) -> dict[str, Any]:
+    collection = _get_collection(db, user.id, collection_id)
+    docs = db.scalars(
+        select(Document)
+        .where(Document.user_id == user.id, Document.collection_id == collection.id)
+        .order_by(Document.created_at.desc())
+    ).all()
+    ready_docs = [d for d in docs if d.status == "ready"]
+    return {
+        "collection": collection_out(
+            collection,
+            document_count=len(docs),
+            ready_count=len(ready_docs),
+            page_count=sum((d.page_count or 0) for d in ready_docs),
+        ),
+        "documents": [document_out(d, collection_name=collection.name) for d in docs],
+    }
+
+
+@router.patch("/{collection_id}")
+def update_collection(
+    collection_id: str,
+    payload: CollectionUpdate,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    collection = _get_collection(db, user.id, collection_id)
+    fields = payload.model_fields_set
+    if payload.name is not None and "name" in fields:
+        _ensure_unique_name(db, user.id, payload.name, exclude_id=collection.id)
+        collection.name = payload.name
+    if payload.color is not None and "color" in fields:
+        collection.color = payload.color.upper()
+    if payload.icon is not None and "icon" in fields:
+        collection.icon = payload.icon or "folder"
+    db.commit()
+    db.refresh(collection)
+    counts = db.execute(
+        select(
+            func.count(Document.id),
+            func.coalesce(func.sum(case((Document.status == "ready", 1), else_=0)), 0),
+            func.coalesce(func.sum(case((Document.status == "ready", Document.page_count), else_=0)), 0),
+        ).where(Document.collection_id == collection.id)
+    ).one()
+    return {
+        "collection": collection_out(
+            collection, document_count=counts[0], ready_count=counts[1], page_count=counts[2]
+        )
+    }
+
+
+@router.delete("/{collection_id}")
+def delete_collection(
+    collection_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)
+) -> dict[str, Any]:
+    collection = _get_collection(db, user.id, collection_id)
+    db.execute(
+        update(Document)
+        .where(Document.user_id == user.id, Document.collection_id == collection.id)
+        .values(collection_id=None)
+    )
+    db.execute(
+        update(ConversationModel)
+        .where(ConversationModel.user_id == user.id, ConversationModel.collection_id == collection.id)
+        .values(collection_id=None)
+    )
+    db.delete(collection)
+    db.commit()
+    return {"ok": True}

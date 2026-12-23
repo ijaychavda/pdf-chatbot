@@ -1,0 +1,392 @@
+"""Quiz endpoints — generate grounded quizzes from indexed PDF chunks."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.api.deps import enforce_rate_limit, get_current_user
+from app.core.db import get_db
+from app.models import Document, DocumentChunk, QuizAttempt, User, utcnow
+from app.schemas import (
+    QuizAttemptOut,
+    QuizConfig,
+    QuizHistoryItem,
+    QuizHistoryResponse,
+    QuizResult,
+    QuizStats,
+    QuizSubmitRequest,
+)
+from app.serializers import iso
+from app.services.quiz_generator import (
+    SourceChunk,
+    build_result,
+    generate_quiz,
+    public_question,
+)
+
+router = APIRouter(prefix="/quiz", tags=["quiz"])
+
+_PASS_THRESHOLD = 70.0
+_CONFIG_FIELDS = set(QuizConfig.model_fields.keys())
+
+
+# --------------------------------------------------------------------------- helpers
+
+
+def _display_title(doc: Document) -> str:
+    title = (doc.title or "").strip()
+    if title and title.lower() != "(anonymous)":
+        return title
+    return (doc.original_name or title or "Document").strip()
+
+
+def _config_from_stored(stored: dict[str, Any] | None) -> QuizConfig:
+    data = {k: v for k, v in (stored or {}).items() if k in _CONFIG_FIELDS}
+    try:
+        return QuizConfig(**data)
+    except Exception:
+        return QuizConfig()
+
+
+def _attempt_title(titles: list[str]) -> str:
+    unique: list[str] = []
+    for t in titles:
+        clean = (t or "").strip()
+        if clean and clean not in unique:
+            unique.append(clean)
+    if not unique:
+        return "Quiz"
+    title = " + ".join(unique)
+    if len(title) > 240:
+        title = title[:237].rstrip() + "…"
+    return title
+
+
+def _source_titles(attempt: QuizAttempt) -> list[str]:
+    stored = attempt.config or {}
+    docs = stored.get("source_documents")
+    if isinstance(docs, list):
+        titles = [str(d.get("title")) for d in docs if isinstance(d, dict) and d.get("title")]
+        if titles:
+            return titles
+    seen: list[str] = []
+    for q in attempt.questions or []:
+        name = q.get("source_document")
+        if name and name not in seen:
+            seen.append(str(name))
+    return seen
+
+
+def _get_attempt(db: Session, user_id: str, attempt_id: str) -> QuizAttempt:
+    attempt = db.get(QuizAttempt, attempt_id)
+    if attempt is None or attempt.user_id != user_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Quiz attempt not found.")
+    return attempt
+
+
+def _time_taken(attempt: QuizAttempt) -> int:
+    if attempt.completed_at is None or attempt.started_at is None:
+        return 0
+    return max(0, int((attempt.completed_at - attempt.started_at).total_seconds()))
+
+
+def _result_for(attempt: QuizAttempt) -> QuizResult | None:
+    if attempt.status != "completed":
+        return None
+    result = build_result(
+        attempt.id,
+        attempt.questions or [],
+        attempt.answers or {},
+        _time_taken(attempt),
+    )
+    # Trust the stored aggregate score/percentage if present.
+    result["score"] = int(attempt.score or 0)
+    result["total"] = int(attempt.total or len(attempt.questions or []))
+    result["percentage"] = float(attempt.percentage or 0.0)
+    result["passed"] = result["percentage"] >= _PASS_THRESHOLD
+    return QuizResult(**result)
+
+
+def _attempt_out(attempt: QuizAttempt, config: QuizConfig | None = None) -> QuizAttemptOut:
+    cfg = config or _config_from_stored(attempt.config)
+    questions = attempt.questions or []
+    public = [public_question(q) for q in questions]
+    return QuizAttemptOut(
+        quiz_id=attempt.id,
+        config=cfg,
+        questions=public,
+        total_questions=len(questions),
+        estimated_time_minutes=max(1, len(questions)),
+        status=attempt.status,
+        started_at=iso(attempt.started_at),
+        completed_at=iso(attempt.completed_at),
+        created_at=iso(attempt.started_at),
+        result=_result_for(attempt),
+    )
+
+
+def _resolve_documents(db: Session, user: User, payload: QuizConfig) -> list[Document]:
+    """Pick the ready documents a quiz should be generated from."""
+    selected_ids: list[str] = []
+    for raw in payload.selected_pdf_ids or []:
+        if raw and raw not in selected_ids:
+            selected_ids.append(raw)
+
+    base = select(Document).where(Document.user_id == user.id, Document.status == "ready")
+
+    if selected_ids:
+        docs = list(db.scalars(base.where(Document.id.in_(selected_ids))).all())
+        order = {doc_id: idx for idx, doc_id in enumerate(selected_ids)}
+        docs.sort(key=lambda d: order.get(d.id, 10**9))
+    elif payload.source_scope == "single_pdf":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Select at least one PDF to generate a quiz from.",
+        )
+    elif payload.source_scope == "collection" and payload.collection_id:
+        docs = list(
+            db.scalars(
+                base.where(Document.collection_id == payload.collection_id).order_by(Document.created_at.asc())
+            ).all()
+        )
+    else:
+        docs = list(db.scalars(base.order_by(Document.created_at.asc())).all())
+
+    if not docs:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No ready PDFs found for this selection. Upload and index a PDF first.",
+        )
+    return docs
+
+
+def _load_chunks(db: Session, docs: list[Document]) -> tuple[list[SourceChunk], list[dict[str, str]]]:
+    doc_ids = [d.id for d in docs]
+    title_by_id = {d.id: _display_title(d) for d in docs}
+    rows = db.execute(
+        select(DocumentChunk)
+        .where(DocumentChunk.document_id.in_(doc_ids))
+        .order_by(DocumentChunk.document_id.asc(), DocumentChunk.chunk_index.asc())
+    ).scalars().all()
+    by_doc: dict[str, list[DocumentChunk]] = {doc_id: [] for doc_id in doc_ids}
+    for row in rows:
+        by_doc.setdefault(row.document_id, []).append(row)
+
+    chunks: list[SourceChunk] = []
+    for doc in docs:
+        title = title_by_id[doc.id]
+        for row in by_doc.get(doc.id, []):
+            content = (row.content or "").strip()
+            if not content:
+                continue
+            chunks.append(
+                SourceChunk(
+                    document_id=doc.id,
+                    document_title=title,
+                    page_number=int(row.page_number or 1),
+                    section_title=row.section_title,
+                    content=content,
+                )
+            )
+    sources = [{"id": d.id, "title": title_by_id[d.id]} for d in docs]
+    return chunks, sources
+
+
+# --------------------------------------------------------------------------- endpoints
+
+
+@router.get("/config", response_model=QuizConfig)
+def quiz_config_default() -> QuizConfig:
+    """Default quiz configuration for the client."""
+    return QuizConfig()
+
+
+@router.post("/generate", response_model=QuizAttemptOut, status_code=status.HTTP_201_CREATED)
+def generate_quiz_endpoint(
+    payload: QuizConfig,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> QuizAttemptOut:
+    """Generate a quiz from the user's indexed PDFs and persist the attempt."""
+    enforce_rate_limit(request, "quiz:generate", 30, 3600, suffix=user.id)
+
+    docs = _resolve_documents(db, user, payload)
+    chunks, sources = _load_chunks(db, docs)
+    if not chunks:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="The selected PDFs have no indexed text yet. Wait for indexing to finish and try again.",
+        )
+
+    questions = generate_quiz(
+        chunks,
+        question_count=payload.question_count,
+        difficulty=payload.difficulty,
+        question_type=payload.question_type,
+    )
+    if not questions:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                "Could not build questions from this selection. "
+                "Try a different question type or include more pages."
+            ),
+        )
+
+    titles = [s["title"] for s in sources]
+    stored_config = payload.model_dump()
+    stored_config["source_documents"] = sources
+
+    attempt = QuizAttempt(
+        user_id=user.id,
+        title=_attempt_title(titles),
+        config=stored_config,
+        questions=questions,
+        answers=None,
+        status="in_progress",
+        score=0,
+        total=len(questions),
+        percentage=0.0,
+        started_at=utcnow(),
+    )
+    db.add(attempt)
+    db.commit()
+    db.refresh(attempt)
+    return _attempt_out(attempt, config=payload)
+
+
+@router.get("/history", response_model=QuizHistoryResponse)
+def quiz_history(
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> QuizHistoryResponse:
+    """Completed quiz attempts, newest first."""
+    attempts = list(
+        db.scalars(
+            select(QuizAttempt)
+            .where(QuizAttempt.user_id == user.id, QuizAttempt.status == "completed")
+            .order_by(QuizAttempt.completed_at.desc(), QuizAttempt.started_at.desc())
+        ).all()
+    )
+    total = len(attempts)
+    page = attempts[offset : offset + limit]
+    items = [
+        QuizHistoryItem(
+            id=a.id,
+            score=int(a.score or 0),
+            total=int(a.total or len(a.questions or [])),
+            percentage=float(a.percentage or 0.0),
+            passed=float(a.percentage or 0.0) >= _PASS_THRESHOLD,
+            status=a.status,
+            question_count=len(a.questions or []),
+            source_titles=_source_titles(a),
+            started_at=iso(a.started_at),
+            completed_at=iso(a.completed_at),
+            time_taken_seconds=_time_taken(a) if a.completed_at else None,
+        )
+        for a in page
+    ]
+    return QuizHistoryResponse(items=items, total=total)
+
+
+@router.get("/stats", response_model=QuizStats)
+def quiz_stats(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> QuizStats:
+    """Aggregate performance across completed quizzes."""
+    attempts = list(
+        db.scalars(
+            select(QuizAttempt).where(QuizAttempt.user_id == user.id, QuizAttempt.status == "completed")
+        ).all()
+    )
+    if not attempts:
+        return QuizStats()
+    percentages = [float(a.percentage or 0.0) for a in attempts]
+    return QuizStats(
+        quizzes_taken=len(attempts),
+        average_score=round(sum(percentages) / len(percentages), 1),
+        best_score=round(max(percentages), 1),
+        questions_answered=sum(int(a.total or len(a.questions or [])) for a in attempts),
+        correct_answers=sum(int(a.score or 0) for a in attempts),
+    )
+
+
+@router.get("/{attempt_id}", response_model=QuizAttemptOut)
+def quiz_attempt_detail(
+    attempt_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> QuizAttemptOut:
+    """Load an attempt. Completed attempts include the graded result."""
+    attempt = _get_attempt(db, user.id, attempt_id)
+    return _attempt_out(attempt)
+
+
+@router.post("/{attempt_id}/submit", response_model=QuizResult)
+def submit_quiz(
+    attempt_id: str,
+    payload: QuizSubmitRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> QuizResult:
+    """Grade submitted answers server-side and persist the result."""
+    enforce_rate_limit(request, "quiz:submit", 120, 3600, suffix=user.id)
+
+    attempt = _get_attempt(db, user.id, attempt_id)
+    if attempt.status == "completed":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This quiz has already been submitted.",
+        )
+
+    questions = attempt.questions or []
+    if not questions:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="This quiz has no questions to grade.",
+        )
+
+    # Keep only responses for questions that belong to this attempt.
+    known_ids = {str(q.get("id", "")) for q in questions}
+    raw_answers = payload.answers or {}
+    answers: dict[str, Any] = {}
+    for qid, value in raw_answers.items():
+        if qid in known_ids and value is not None:
+            answers[qid] = value
+
+    now = utcnow()
+    elapsed = max(0, int((now - attempt.started_at).total_seconds())) if attempt.started_at else 0
+    result = build_result(attempt.id, questions, answers, elapsed)
+
+    attempt.answers = answers
+    attempt.score = int(result["score"])
+    attempt.total = int(result["total"])
+    attempt.percentage = float(result["percentage"])
+    attempt.completed_at = now
+    attempt.status = "completed"
+    db.commit()
+
+    result["passed"] = result["percentage"] >= _PASS_THRESHOLD
+    return QuizResult(**result)
+
+
+@router.delete("/{attempt_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_quiz_attempt(
+    attempt_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> Response:
+    """Delete a quiz attempt from history."""
+    attempt = _get_attempt(db, user.id, attempt_id)
+    db.delete(attempt)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

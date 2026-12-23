@@ -1,0 +1,101 @@
+from __future__ import annotations
+
+from collections.abc import Generator
+from contextlib import contextmanager
+
+from sqlalchemy import create_engine, event, text
+from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+
+from app.core.config import get_settings
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+settings = get_settings()
+
+_is_sqlite = settings.database_url.startswith("sqlite")
+
+engine = create_engine(
+    settings.database_url,
+    connect_args={"check_same_thread": False, "timeout": 30} if _is_sqlite else {},
+    pool_pre_ping=True,
+    future=True,
+)
+
+if _is_sqlite:
+
+    @event.listens_for(engine, "connect")
+    def _set_sqlite_pragmas(dbapi_connection, _connection_record):  # type: ignore[no-untyped-def]
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA synchronous=NORMAL")
+        cursor.close()
+
+
+SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False, class_=Session)
+
+
+def get_db() -> Generator[Session, None, None]:
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+@contextmanager
+def session_scope() -> Generator[Session, None, None]:
+    db = SessionLocal()
+    try:
+        yield db
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+def init_db() -> None:
+    """Create extensions/tables/indexes. Safe to call repeatedly."""
+    from app import models  # noqa: F401  (register models on Base.metadata)
+
+    if _is_sqlite:
+        # Make sure the parent directory exists before SQLite tries to open the file.
+        settings.data_path.mkdir(parents=True, exist_ok=True)
+        raw = settings.database_url.split("sqlite:///", 1)[-1].split("?", 1)[0]
+        if raw and raw != ":memory:":
+            from pathlib import Path
+
+            Path(raw).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
+
+    if settings.is_postgres:
+        with engine.begin() as conn:
+            conn.execute(text('CREATE EXTENSION IF NOT EXISTS "pgcrypto"'))
+            conn.execute(text('CREATE EXTENSION IF NOT EXISTS "vector"'))
+
+    Base.metadata.create_all(bind=engine)
+
+    if settings.is_postgres:
+        with engine.begin() as conn:
+            # HNSW index over the fixed-dimension vector column (pgvector >= 0.5).
+            conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS idx_chunks_embedding_hnsw "
+                    "ON document_chunks USING hnsw (embedding vector_cosine_ops)"
+                )
+            )
+            conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS idx_chunks_tsv_gin "
+                    "ON document_chunks USING gin (to_tsvector('english', content))"
+                )
+            )
+
+
+def reset_engine_for_tests() -> None:  # pragma: no cover - helper for local experiments
+    Base.metadata.drop_all(bind=engine)
+    init_db()

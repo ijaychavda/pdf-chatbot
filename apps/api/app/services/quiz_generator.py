@@ -1,0 +1,1155 @@
+"""Extractive quiz generator.
+
+Builds exam-style questions directly from indexed PDF chunks — no LLM required.
+Every question is grounded in a source sentence with document title, page number
+and section heading. Supports MCQ, True/False and Short Answer, alone or mixed.
+
+Question strategies:
+1. Numeric fact questions — mask a money / percent / duration / time / date /
+   number span in a sentence and generate plausible numeric distractors
+   (fill-in-the-blank MCQ, True/False with altered value, Short Answer).
+2. Key-term questions — mask an important domain term or proper noun in a
+   sentence and use other terms from the same document as distractors.
+"""
+
+from __future__ import annotations
+
+import random
+import re
+import uuid
+from dataclasses import dataclass
+from typing import Any, Iterable, Sequence
+
+
+# --------------------------------------------------------------------------- data types
+
+
+@dataclass
+class SourceChunk:
+    """One indexed PDF chunk (page-aware) used as quiz source material."""
+
+    document_id: str
+    document_title: str
+    page_number: int
+    section_title: str | None
+    content: str
+
+
+@dataclass
+class FactItem:
+    key: str
+    sentence: str
+    masked: str
+    fact_text: str
+    kind: str  # money | percent | duration | time | date | number
+    document_title: str
+    page_number: int
+    section_title: str
+    topic: str
+
+
+@dataclass
+class TermItem:
+    key: str
+    sentence: str
+    masked: str
+    term: str
+    document_title: str
+    page_number: int
+    section_title: str
+    topic: str
+
+
+# --------------------------------------------------------------------------- regexes
+
+_MONEY_RE = re.compile(r"\$\s?\d[\d,]*(?:\.\d+)?(?:\s*(?:million|billion|thousand))?", re.I)
+_PERCENT_RE = re.compile(r"\b\d+(?:\.\d+)?\s?%")
+_DURATION_RE = re.compile(
+    r"\b\d+(?:\.\d+)?\s+(?:business\s+)?(?:days?|weeks?|months?|years?|hours?|minutes?|seconds?)\b",
+    re.I,
+)
+_DATE_RE = re.compile(
+    r"\b(?:January|February|March|April|May|June|July|August|September|October|November|December)"
+    r"\s+\d{1,2},\s+\d{4}\b"
+)
+_TIME_RE = re.compile(
+    r"\b\d{1,2}:\d{2}\s*(?:a\.m\.|p\.m\.)?(?:\s+to\s+\d{1,2}:\d{2}\s*(?:a\.m\.|p\.m\.)?)?(?:\s+local\s+time)?",
+    re.I,
+)
+_NUMBER_RE = re.compile(r"\b\d[\d,]*(?:\.\d+)?\b")
+
+# Priority order: the most quiz-worthy fact type wins.
+_FACT_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("money", _MONEY_RE),
+    ("percent", _PERCENT_RE),
+    ("duration", _DURATION_RE),
+    ("date", _DATE_RE),
+    ("time", _TIME_RE),
+    ("number", _NUMBER_RE),
+]
+
+_ABBREVIATIONS = (
+    ("a.m.", "a\u00a7m\u00a7"),
+    ("p.m.", "p\u00a7m\u00a7"),
+    ("Inc.", "Inc\u00a7"),
+    ("Ltd.", "Ltd\u00a7"),
+    ("U.S.", "U\u00a7S\u00a7"),
+    ("e.g.", "e\u00a7g\u00a7"),
+    ("i.e.", "i\u00a7e\u00a7"),
+    ("etc.", "etc\u00a7"),
+)
+
+_CAP_PHRASE_RE = re.compile(r"\b([A-Z][A-Za-z0-9.-]+(?:\s+[A-Z][A-Za-z0-9.-]+)+)\b")
+_LONG_WORD_RE = re.compile(r"\b([A-Za-z][a-z]{6,})\b")
+
+_STOP_PHRASE_STARTERS = {
+    "the", "this", "these", "those", "a", "an", "and", "or", "but", "for", "with", "to", "of",
+    "in", "on", "at", "by", "from", "as", "that", "which", "when", "while", "after", "before",
+    "during", "each", "every", "all", "any", "no", "not", "our", "their", "its", "it", "if",
+    "employees", "managers", "questions", "page", "fiscal", "third", "fourth", "first", "second",
+}
+
+_STOP_TERMS = {
+    "employees", "employee", "company", "document", "documents", "following", "required",
+    "provided", "including", "applicable", "generally", "available", "information", "business",
+    "customers", "customer", "should", "must", "will", "shall", "would", "could", "about",
+    "during", "within", "without", "through", "between", "because", "however", "therefore",
+    "approval", "approved", "manager", "managers", "people", "operations", "policy",
+    "policies", "please", "report", "reports", "reported", "received", "receive",
+    "including", "regarding", "related", "annual", "calendar", "quarter", "quarterly",
+    "agreement", "company", "provider", "client", "services", "service", "system",
+    "platform", "application", "project", "management", "administrators", "residents",
+    "maintenance", "security", "processes", "operations", "includes", "provides",
+    "supports", "requires", "designed", "modern", "centralized", "residential",
+}
+
+_GENERIC_LINE_SUFFIX_RE = re.compile(r"\bPage\s+\d+\s*$", re.I)
+_FILLER_BLANK = "________"
+
+
+# --------------------------------------------------------------------------- text helpers
+
+
+def _clean_chunk_text(text: str) -> str:
+    """Drop page footers, normalize bullets and collapse whitespace per line."""
+    lines: list[str] = []
+    for raw_line in (text or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if _GENERIC_LINE_SUFFIX_RE.search(line) and len(line) < 90:
+            # Footer like "Nimbus Analytics · Internal document Page 1"
+            continue
+        if "·" in line and len(line) < 100 and not line.endswith((".", "!", "?")):
+            # Running header / edition line such as
+            # "Nimbus Analytics · People Operations · 2026 Edition".
+            continue
+        line = line.lstrip("•-–— ").strip()
+        if line:
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def _split_sentences(text: str) -> list[str]:
+    """Sentence split that protects common abbreviations and decimals."""
+    out: list[str] = []
+    for paragraph in _clean_chunk_text(text).split("\n"):
+        protected = paragraph
+        for src, dst in _ABBREVIATIONS:
+            protected = protected.replace(src, dst)
+        protected = re.sub(r"(\d)\.(\d)", lambda m: m.group(1) + "\u00a7" + m.group(2), protected)
+        parts = re.split(r"(?<=[.!?])\s+(?=[A-Z0-9\"'(])", protected)
+        for part in parts:
+            restored = part
+            for src, dst in _ABBREVIATIONS:
+                restored = restored.replace(dst, src)
+            restored = restored.replace("\u00a7", ".")
+            restored = re.sub(r"\s+", " ", restored).strip()
+            if restored:
+                out.append(restored)
+    return out
+
+
+def _strip_sentence(sentence: str) -> str:
+    s = sentence.strip().strip('"').strip()
+    return s
+
+
+def _title_topic(section_title: str | None, document_title: str) -> str:
+    section = (section_title or "").strip()
+    if section and section.lower() not in {"page", "untitled"} and len(section) <= 80:
+        return section
+    return (document_title or "Document").strip() or "Document"
+
+
+# --------------------------------------------------------------------------- fact extraction
+
+
+def _find_facts(sentence: str) -> list[tuple[str, re.Match[str]]]:
+    """Return non-overlapping facts in a sentence, ordered by priority."""
+    taken: list[tuple[int, int]] = []
+    facts: list[tuple[str, re.Match[str]]] = []
+    for kind, pattern in _FACT_PATTERNS:
+        for match in pattern.finditer(sentence):
+            start, end = match.span()
+            if start >= end:
+                continue
+            text = match.group(0).strip()
+            if not text:
+                continue
+            # Skip overlaps with already-selected spans.
+            if any(not (end <= s or start >= e) for s, e in taken):
+                continue
+            # Skip tiny or unhelpful numbers (single digits / years already covered).
+            if kind == "number":
+                digits = re.sub(r"[^\d]", "", text)
+                if len(digits) < 2:
+                    continue
+                # Calendar years make confusing fill-in-the-blank numbers.
+                if len(digits) == 4 and digits.isdigit() and 1900 <= int(digits) <= 2100:
+                    continue
+                # Identifiers such as "401(k)" must never be altered into "301(k)".
+                if sentence[end : end + 1] == "(":
+                    continue
+                # A bare number immediately after "Page"/"section"/"step" is noise.
+                prefix = sentence[:start].lower()
+                if re.search(r"(page|section|chapter|step|figure|table|exhibit)\s*$", prefix):
+                    continue
+            taken.append((start, end))
+            facts.append((kind, match))
+    facts.sort(key=lambda pair: pair[1].start())
+    return facts
+
+
+def _mask_sentence(sentence: str, start: int, end: int) -> str:
+    return sentence[:start] + _FILLER_BLANK + sentence[end:]
+
+
+def _fact_key(document_title: str, page: int, start: int, text: str) -> str:
+    return f"fact|{document_title}|{page}|{start}|{text.lower()}"
+
+
+def _build_fact_items(chunks: Sequence[SourceChunk]) -> list[FactItem]:
+    items: list[FactItem] = []
+    seen_fact_text: set[str] = set()
+    for chunk in chunks:
+        doc_title = (chunk.document_title or "Document").strip()
+        topic = _title_topic(chunk.section_title, doc_title)
+        for sentence in _split_sentences(chunk.content):
+            sentence = _strip_sentence(sentence)
+            if not (45 <= len(sentence) <= 340):
+                continue
+            facts = _find_facts(sentence)
+            # At most two different-kind facts per sentence to avoid redundancy.
+            used_kinds: set[str] = set()
+            per_sentence = 0
+            for kind, match in facts:
+                if kind in used_kinds and per_sentence >= 1:
+                    continue
+                start, end = match.span()
+                fact_text = match.group(0).strip()
+                key = _fact_key(doc_title, chunk.page_number, start, fact_text)
+                if key in seen_fact_text:
+                    continue
+                seen_fact_text.add(key)
+                items.append(
+                    FactItem(
+                        key=key,
+                        sentence=sentence,
+                        masked=_mask_sentence(sentence, start, end),
+                        fact_text=fact_text,
+                        kind=kind,
+                        document_title=doc_title,
+                        page_number=int(chunk.page_number or 1),
+                        section_title=(chunk.section_title or "").strip(),
+                        topic=topic,
+                    )
+                )
+                used_kinds.add(kind)
+                per_sentence += 1
+                if per_sentence >= 2:
+                    break
+    return items
+
+
+# --------------------------------------------------------------------------- number / distractor helpers
+
+
+def _parse_number(raw: str) -> tuple[float | None, int, bool]:
+    """Parse a numeric literal, returning (value, decimals, had_commas)."""
+    cleaned = raw.strip().replace(",", "")
+    if not re.fullmatch(r"\d+(?:\.\d+)?", cleaned):
+        return None, 0, "," in raw
+    decimals = len(cleaned.split(".")[1]) if "." in cleaned else 0
+    try:
+        return float(cleaned), decimals, "," in raw
+    except ValueError:
+        return None, 0, "," in raw
+
+
+def _fmt_number(value: float, decimals: int, had_commas: bool) -> str:
+    if decimals <= 0:
+        rounded = int(round(value))
+        return f"{rounded:,}" if had_commas else str(rounded)
+    rounded = round(value, decimals)
+    text = f"{rounded:.{decimals}f}"
+    if had_commas:
+        whole, _, frac = text.partition(".")
+        whole = f"{int(whole):,}"
+        text = f"{whole}.{frac}" if frac else whole
+    return text
+
+
+def _variant_values(num: float, difficulty: str) -> list[float]:
+    if num <= 0:
+        return []
+    if difficulty == "easy":
+        seq = [num * 2.0, num / 2.0, num * 0.25, num * 3.0, num * 1.5]
+    elif difficulty == "hard":
+        seq = [num * 1.1, num * 0.9, num * 1.05, num * 0.95, num + 1, num - 1]
+    else:  # medium
+        seq = [num * 0.75, num * 1.25, num * 1.5, num * 0.5, num + 5, num - 5]
+    return seq
+
+
+def _numeric_distractors(
+    fact_text: str,
+    kind: str,
+    difficulty: str,
+    rng: random.Random,
+    pool_texts: Iterable[str] = (),
+) -> list[str]:
+    """Generate three plausible wrong values matching the fact's kind/format."""
+    distractors: list[str] = []
+
+    if kind == "money":
+        match = re.match(r"^\$\s?([\d,]+(?:\.\d+)?)(\s*(?:million|billion|thousand))?$", fact_text, re.I)
+        if not match:
+            return []
+        num, decimals, had_commas = _parse_number(match.group(1))
+        suffix = (match.group(2) or "").strip()
+        if num is None:
+            return []
+        for candidate in _variant_values(num, difficulty):
+            text = f"${_fmt_number(candidate, decimals, had_commas)}" + (f" {suffix}" if suffix else "")
+            if text.lower() != fact_text.lower() and text not in distractors:
+                distractors.append(text)
+            if len(distractors) >= 3:
+                break
+
+    elif kind == "percent":
+        match = re.match(r"^([\d.]+)\s?%$", fact_text)
+        if not match:
+            return []
+        num, decimals, _ = _parse_number(match.group(1))
+        if num is None:
+            return []
+        for candidate in _variant_values(num, difficulty):
+            if candidate <= 0 or candidate >= 100:
+                continue
+            text = f"{_fmt_number(candidate, decimals, False)}%"
+            if text != fact_text and text not in distractors:
+                distractors.append(text)
+            if len(distractors) >= 3:
+                break
+
+    elif kind in {"duration", "number"}:
+        if kind == "duration":
+            match = re.match(r"^([\d.,]+)\s+(.*)$", fact_text)
+            if not match:
+                return []
+            num, decimals, had_commas = _parse_number(match.group(1))
+            suffix = " " + match.group(2).strip()
+        else:
+            num, decimals, had_commas = _parse_number(fact_text)
+            suffix = ""
+        if num is None:
+            return []
+        integer_like = decimals == 0 or float(num).is_integer()
+        plural_unit = suffix.strip().lower().endswith("s")
+        duration_like = kind == "duration"
+        for candidate in _variant_values(num, difficulty):
+            if integer_like and not float(candidate).is_integer():
+                candidate = round(candidate)
+            # Keep larger time spans tidy: 30 days -> 15, 40, 45 (not 22, 38).
+            if duration_like and integer_like and num >= 10:
+                candidate = max(1, int(round(candidate / 5.0) * 5))
+            if candidate <= 0 or abs(candidate - num) < 1e-9:
+                continue
+            if plural_unit and candidate == 1:
+                continue  # avoid "1 days"
+            text = _fmt_number(candidate, decimals, had_commas) + suffix
+            if text.lower() != fact_text.lower() and text not in distractors:
+                distractors.append(text)
+            if len(distractors) >= 3:
+                break
+        # Top up with simple offsets if we came short (small values like 2 or 3).
+        if len(distractors) < 3 and integer_like:
+            base = int(round(num))
+            for delta in (1, 2, 3, 4, 5, 10):
+                for candidate in (base + delta, max(1, base - delta)):
+                    if candidate == base or (plural_unit and candidate == 1):
+                        continue
+                    text = _fmt_number(candidate, 0, had_commas) + suffix
+                    if text.lower() != fact_text.lower() and text not in distractors:
+                        distractors.append(text)
+                    if len(distractors) >= 3:
+                        break
+                if len(distractors) >= 3:
+                    break
+
+    elif kind == "time":
+        distractors = _time_distractors(fact_text, rng)
+
+    elif kind == "date":
+        distractors = _date_distractors(fact_text, rng)
+
+    # Prefer authentic values of the same kind from the document when available.
+    if len(distractors) < 3:
+        for raw in pool_texts:
+            text = raw.strip()
+            if not text:
+                continue
+            if text.lower() == fact_text.lower() or text.lower() in {d.lower() for d in distractors}:
+                continue
+            distractors.append(text)
+            if len(distractors) >= 3:
+                break
+
+    rng.shuffle(distractors)
+    return distractors[:3]
+
+
+def _time_distractors(fact_text: str, rng: random.Random) -> list[str]:
+    tokens = list(re.finditer(r"(\d{1,2}):(\d{2})(\s*(?:a\.m\.|p\.m\.))?", fact_text))
+    if not tokens:
+        return []
+    suffix_match = re.search(r"(local\s+time)\s*$", fact_text, re.I)
+    suffix = f" {suffix_match.group(1)}" if suffix_match else ""
+    base_parts = []
+    for t in tokens:
+        hour = int(t.group(1))
+        minute = t.group(2)
+        meridiem = (t.group(3) or "").strip()
+        base_parts.append((hour, minute, meridiem))
+
+    def fmt(hour: int, minute: str, meridiem: str) -> str:
+        h12 = hour % 12
+        if h12 == 0:
+            h12 = 12
+        m = f" {meridiem}" if meridiem else ""
+        return f"{h12}:{minute}{m}"
+
+    def build(shift_first: int, shift_second: int) -> str:
+        pieces = []
+        for idx, (hour, minute, meridiem) in enumerate(base_parts):
+            shifted = hour + (shift_first if idx == 0 else shift_second)
+            shifted = ((shifted - 1) % 12) + 1
+            pieces.append(fmt(shifted, minute, meridiem))
+        joiner = " to " if len(pieces) == 2 else ""
+        return joiner.join(pieces) + suffix
+
+    variants = [
+        build(1, 0),
+        build(0, 1 if len(base_parts) > 1 else 0),
+        build(-1, -1),
+        build(1, 1),
+        build(2, 0),
+        build(0, -1),
+    ]
+    out: list[str] = []
+    for candidate in variants:
+        if candidate.lower() != fact_text.lower() and candidate not in out:
+            out.append(candidate)
+    return out[:3]
+
+
+def _date_distractors(fact_text: str, rng: random.Random) -> list[str]:
+    match = re.match(
+        r"^(January|February|March|April|May|June|July|August|September|October|November|December)"
+        r"\s+(\d{1,2}),\s+(\d{4})$",
+        fact_text,
+    )
+    if not match:
+        return []
+    months = [
+        "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December",
+    ]
+    month_name, day_raw, year_raw = match.group(1), match.group(2), match.group(3)
+    month_idx = months.index(month_name)
+    day = int(day_raw)
+    year = int(year_raw)
+
+    def fmt(month_i: int, d: int, y: int) -> str:
+        return f"{months[month_i % 12]} {max(1, min(28, d))}, {y}"
+
+    candidates = [
+        fmt(month_idx, day, year - 1),
+        fmt(month_idx, day, year + 1),
+        fmt(month_idx + 1, day, year),
+        fmt(month_idx - 1, day, year),
+        fmt(month_idx, day + 7, year),
+        fmt(month_idx, day - 7, year),
+    ]
+    out: list[str] = []
+    for candidate in candidates:
+        if candidate.lower() != fact_text.lower() and candidate not in out:
+            out.append(candidate)
+    return out[:3]
+
+
+# --------------------------------------------------------------------------- term extraction
+
+
+def _build_term_pools(chunks: Sequence[SourceChunk]) -> dict[str, list[str]]:
+    """Extract candidate key terms (proper phrases + frequent long words) per document."""
+    text_by_doc: dict[str, str] = {}
+    for chunk in chunks:
+        title = (chunk.document_title or "Document").strip()
+        text_by_doc[title] = text_by_doc.get(title, "") + "\n" + _clean_chunk_text(chunk.content)
+
+    pools: dict[str, list[str]] = {}
+    for title, text in text_by_doc.items():
+        counts: dict[str, int] = {}
+        display: dict[str, str] = {}
+
+        for match in _CAP_PHRASE_RE.finditer(text):
+            phrase = re.sub(r"\s+", " ", match.group(1)).strip().strip(".,;:")
+            if len(phrase) < 5 or len(phrase) > 60:
+                continue
+            words = phrase.split()
+            if words[0].lower() in _STOP_PHRASE_STARTERS:
+                continue
+            if all(w.lower() in _STOP_PHRASE_STARTERS for w in words):
+                continue
+            key = phrase.lower()
+            counts[key] = counts.get(key, 0) + 3
+            display.setdefault(key, phrase)
+
+        for match in _LONG_WORD_RE.finditer(text):
+            word = match.group(1)
+            low = word.lower()
+            if low in _STOP_TERMS:
+                continue
+            counts[low] = counts.get(low, 0) + 1
+            display.setdefault(low, word)
+
+        ranked = sorted(
+            ((key, cnt) for key, cnt in counts.items() if cnt >= 2 and len(key) >= 6),
+            key=lambda kv: (-kv[1], -len(kv[0])),
+        )
+        pools[title] = [display[key] for key, _ in ranked[:40]]
+
+    return pools
+
+
+def _build_term_items(
+    chunks: Sequence[SourceChunk], term_pools: dict[str, list[str]]
+) -> list[TermItem]:
+    items: list[TermItem] = []
+    seen: set[str] = set()
+    for chunk in chunks:
+        doc_title = (chunk.document_title or "Document").strip()
+        pool = term_pools.get(doc_title, [])
+        if len(pool) < 4:
+            continue
+        topic = _title_topic(chunk.section_title, doc_title)
+        pool_lower = [(t, t.lower()) for t in pool]
+
+        for sentence in _split_sentences(chunk.content):
+            sentence = _strip_sentence(sentence)
+            if not (55 <= len(sentence) <= 300):
+                continue
+            matches: list[tuple[int, str, str]] = []  # (len, term, masked)
+            for term, term_low in pool_lower:
+                pattern = re.compile(r"(?<![A-Za-z0-9])" + re.escape(term) + r"(?![A-Za-z0-9])", re.I)
+                found = pattern.search(sentence)
+                if not found:
+                    continue
+                masked = sentence[: found.start()] + _FILLER_BLANK + sentence[found.end():]
+                matches.append((len(term), term, masked))
+            if not matches:
+                continue
+            matches.sort(key=lambda m: -m[0])
+            _, term, masked = matches[0]
+            key = f"term|{doc_title}|{chunk.page_number}|{term.lower()}|{sentence[:40].lower()}"
+            if key in seen:
+                continue
+            seen.add(key)
+            items.append(
+                TermItem(
+                    key=key,
+                    sentence=sentence,
+                    masked=masked,
+                    term=term,
+                    document_title=doc_title,
+                    page_number=int(chunk.page_number or 1),
+                    section_title=(chunk.section_title or "").strip(),
+                    topic=topic,
+                )
+            )
+    return items
+
+
+# --------------------------------------------------------------------------- question builders
+
+
+def _source_label(doc: str, page: int, section: str) -> str:
+    base = f"{doc}, page {page}"
+    if section:
+        return f'{base} ("{section}")'
+    return base
+
+
+def _shuffle_into_options(
+    correct: str, distractors: Sequence[str], rng: random.Random
+) -> tuple[dict[str, str], int] | None:
+    unique: list[str] = []
+    seen_lower = {correct.lower()}
+    for d in distractors:
+        if not d or d.lower() in seen_lower:
+            continue
+        seen_lower.add(d.lower())
+        unique.append(d)
+        if len(unique) == 3:
+            break
+    if len(unique) < 3:
+        return None
+    option_texts = [correct, *unique]
+    rng.shuffle(option_texts)
+    labels = ["A", "B", "C", "D"]
+    options = {labels[i]: option_texts[i] for i in range(4)}
+    return options, option_texts.index(correct)
+
+
+def _base_question(
+    qtype: str,
+    question: str,
+    difficulty: str,
+    document_title: str,
+    page_number: int,
+    section_title: str,
+    topic: str,
+    explanation: str,
+) -> dict[str, Any]:
+    return {
+        "id": f"q_{uuid.uuid4().hex[:10]}",
+        "question": question,
+        "question_type": qtype,
+        "difficulty": difficulty,
+        "options": {},
+        "correct_answer_index": 0,
+        "correct_answer_bool": False,
+        "answer_text": "",
+        "explanation": explanation,
+        "source_page": page_number,
+        "source_document": document_title,
+        "source_section": section_title,
+        "topic": topic,
+    }
+
+
+def _make_fact_mcq(
+    item: FactItem, difficulty: str, rng: random.Random, pool_texts: Sequence[str]
+) -> dict[str, Any] | None:
+    distractors = _numeric_distractors(item.fact_text, item.kind, difficulty, rng, pool_texts)
+    shuffled = _shuffle_into_options(item.fact_text, distractors, rng)
+    if shuffled is None:
+        return None
+    options, correct_index = shuffled
+    q = _base_question(
+        "mcq",
+        f'Fill in the blank: "{item.masked}"',
+        difficulty,
+        item.document_title,
+        item.page_number,
+        item.section_title,
+        item.topic,
+        f"Source: {_source_label(item.document_title, item.page_number, item.section_title)}. "
+        f'The document states: "{item.sentence}"',
+    )
+    q["options"] = options
+    q["correct_answer_index"] = correct_index
+    q["answer_text"] = item.fact_text
+    return q
+
+
+def _make_term_mcq(
+    item: TermItem, difficulty: str, rng: random.Random, term_pool: Sequence[str]
+) -> dict[str, Any] | None:
+    others = [t for t in term_pool if t.lower() != item.term.lower()]
+    if len(others) < 3:
+        return None
+    # Prefer terms of similar length so options look homogeneous.
+    others.sort(key=lambda t: abs(len(t) - len(item.term)))
+    shortlist = others[: max(6, min(len(others), 10))]
+    distractors = rng.sample(shortlist, 3)
+    shuffled = _shuffle_into_options(item.term, distractors, rng)
+    if shuffled is None:
+        return None
+    options, correct_index = shuffled
+    q = _base_question(
+        "mcq",
+        f'Fill in the blank: "{item.masked}"',
+        difficulty,
+        item.document_title,
+        item.page_number,
+        item.section_title,
+        item.topic,
+        f"Source: {_source_label(item.document_title, item.page_number, item.section_title)}. "
+        f'The document states: "{item.sentence}"',
+    )
+    q["options"] = options
+    q["correct_answer_index"] = correct_index
+    q["answer_text"] = item.term
+    return q
+
+
+def _make_fact_tf(item: FactItem, difficulty: str, rng: random.Random) -> dict[str, Any]:
+    distractors = _numeric_distractors(item.fact_text, item.kind, "medium", rng)
+    make_true = rng.random() < 0.5 or not distractors
+    source = f"Source: {_source_label(item.document_title, item.page_number, item.section_title)}."
+    if make_true:
+        statement = item.sentence
+        correct = True
+        explanation = f'{source} This statement appears in the document: "{item.sentence}"'
+    else:
+        wrong = distractors[0]
+        # Replace the fact span inside the original sentence with a wrong value.
+        idx = item.sentence.lower().find(item.fact_text.lower())
+        if idx < 0:
+            statement = item.sentence
+            correct = True
+            explanation = f'{source} This statement appears in the document: "{item.sentence}"'
+        else:
+            statement = item.sentence[:idx] + wrong + item.sentence[idx + len(item.fact_text):]
+            correct = False
+            explanation = (
+                f'{source} The document states: "{item.sentence}" — so "{item.fact_text}" is correct, '
+                f"not \"{wrong}\"."
+            )
+    q = _base_question(
+        "true_false",
+        f"True or False: {statement}",
+        difficulty,
+        item.document_title,
+        item.page_number,
+        item.section_title,
+        item.topic,
+        explanation,
+    )
+    q["correct_answer_bool"] = correct
+    q["answer_text"] = "True" if correct else "False"
+    return q
+
+
+def _make_fact_short(
+    item: FactItem, difficulty: str, rng: random.Random
+) -> dict[str, Any]:
+    q = _base_question(
+        "short_answer",
+        f'Fill in the blank: "{item.masked}"',
+        difficulty,
+        item.document_title,
+        item.page_number,
+        item.section_title,
+        item.topic,
+        f"Source: {_source_label(item.document_title, item.page_number, item.section_title)}. "
+        f'The document states: "{item.sentence}"',
+    )
+    q["answer_text"] = item.fact_text
+    return q
+
+
+def _make_term_short(
+    item: TermItem, difficulty: str, rng: random.Random
+) -> dict[str, Any]:
+    q = _base_question(
+        "short_answer",
+        f'Fill in the blank: "{item.masked}"',
+        difficulty,
+        item.document_title,
+        item.page_number,
+        item.section_title,
+        item.topic,
+        f"Source: {_source_label(item.document_title, item.page_number, item.section_title)}. "
+        f'The document states: "{item.sentence}"',
+    )
+    q["answer_text"] = item.term
+    return q
+
+
+# --------------------------------------------------------------------------- selection
+
+
+def _group_by_topic(items: Sequence[Any]) -> list[list[Any]]:
+    groups: dict[str, list[Any]] = {}
+    for item in items:
+        groups.setdefault(item.topic, []).append(item)
+    return list(groups.values())
+
+
+def _allocate_counts(total: int, question_type: str) -> dict[str, int]:
+    if question_type != "mixed":
+        return {question_type: total}
+    mcq = int(total * 0.5 + 0.5)
+    tf = int(total * 0.25 + 0.5)
+    sa = max(0, total - mcq - tf)
+    if sa == 0 and total >= 3:
+        sa = 1
+        mcq = max(1, mcq - 1)
+    return {"mcq": mcq, "true_false": tf, "short_answer": sa}
+
+
+def generate_quiz(
+    chunks: Sequence[SourceChunk],
+    *,
+    question_count: int = 10,
+    difficulty: str = "medium",
+    question_type: str = "mcq",
+    rng: random.Random | None = None,
+) -> list[dict[str, Any]]:
+    """Generate a grounded quiz from page-aware chunks.
+
+    Returns question dicts. Every question carries source metadata and answer
+    fields (the API strips answer fields before sending a quiz to the client).
+    """
+    rng = rng or random.Random()
+    question_count = max(1, min(int(question_count or 10), 50))
+
+    fact_items = _build_fact_items(chunks)
+    term_pools = _build_term_pools(chunks)
+    term_items = _build_term_items(chunks, term_pools)
+
+    # Pools of same-kind fact texts for authentic distractors.
+    fact_texts_by_kind: dict[str, list[str]] = {}
+    for it in fact_items:
+        fact_texts_by_kind.setdefault(it.kind, []).append(it.fact_text)
+
+    # Deduplicate by fact key just in case.
+    seen_keys: set[str] = set()
+    unique_facts: list[FactItem] = []
+    for it in fact_items:
+        if it.key in seen_keys:
+            continue
+        seen_keys.add(it.key)
+        unique_facts.append(it)
+    fact_items = unique_facts
+
+    selected: list[dict[str, Any]] = []
+    used_keys: set[str] = set()
+    used_stems: set[str] = set()
+    difficulty_cycle = ["easy", "medium", "hard"]
+
+    def next_difficulty(index: int) -> str:
+        if difficulty in {"easy", "medium", "hard"}:
+            return difficulty
+        return difficulty_cycle[index % len(difficulty_cycle)]
+
+    def take_from_facts(count: int, maker_name: str) -> None:
+        if count <= 0 or not fact_items:
+            return
+        groups = _group_by_topic(fact_items)
+        for grp in groups:
+            rng.shuffle(grp)
+        rng.shuffle(groups)
+        progressed = True
+        while count > 0 and progressed:
+            progressed = False
+            for grp in groups:
+                if count <= 0:
+                    break
+                while grp:
+                    item = grp.pop()
+                    if item.key in used_keys:
+                        continue
+                    q_difficulty = next_difficulty(len(selected))
+                    stem_key = item.masked.lower()
+                    if stem_key in used_stems:
+                        continue
+                    if maker_name == "mcq":
+                        pool = fact_texts_by_kind.get(item.kind, [])
+                        q = _make_fact_mcq(item, q_difficulty, rng, pool)
+                    elif maker_name == "true_false":
+                        q = _make_fact_tf(item, q_difficulty, rng)
+                    else:
+                        q = _make_fact_short(item, q_difficulty, rng)
+                    if q is None:
+                        continue
+                    selected.append(q)
+                    used_keys.add(item.key)
+                    used_stems.add(stem_key)
+                    count -= 1
+                    progressed = True
+                    break
+
+    def take_from_terms(count: int, maker_name: str) -> None:
+        if count <= 0 or not term_items:
+            return
+        groups = _group_by_topic(term_items)
+        for grp in groups:
+            rng.shuffle(grp)
+        rng.shuffle(groups)
+        progressed = True
+        while count > 0 and progressed:
+            progressed = False
+            for grp in groups:
+                if count <= 0:
+                    break
+                while grp:
+                    item = grp.pop()
+                    if item.key in used_keys:
+                        continue
+                    q_difficulty = next_difficulty(len(selected))
+                    stem_key = item.masked.lower()
+                    if stem_key in used_stems:
+                        continue
+                    if maker_name == "mcq":
+                        q = _make_term_mcq(item, q_difficulty, rng, term_pools.get(item.document_title, []))
+                    else:
+                        q = _make_term_short(item, q_difficulty, rng)
+                    if q is None:
+                        continue
+                    selected.append(q)
+                    used_keys.add(item.key)
+                    used_stems.add(stem_key)
+                    count -= 1
+                    progressed = True
+                    break
+
+    counts = _allocate_counts(question_count, question_type)
+
+    # Primary pass: requested types.
+    if counts.get("mcq", 0) > 0:
+        before = len(selected)
+        take_from_facts(counts["mcq"], "mcq")
+        take_from_terms(counts["mcq"] - (len(selected) - before), "mcq")
+    if counts.get("true_false", 0) > 0:
+        take_from_facts(counts["true_false"], "true_false")
+    if counts.get("short_answer", 0) > 0:
+        before = len(selected)
+        take_from_facts(counts["short_answer"], "short_answer")
+        take_from_terms(counts["short_answer"] - (len(selected) - before), "short_answer")
+
+    # Backfill from other pools when the requested type ran dry.
+    if len(selected) < question_count:
+        for maker in ("mcq", "true_false", "short_answer"):
+            if len(selected) >= question_count:
+                break
+            remaining = question_count - len(selected)
+            if maker == "mcq":
+                before = len(selected)
+                take_from_facts(remaining, "mcq")
+                take_from_terms(remaining - (len(selected) - before), "mcq")
+            elif maker == "true_false":
+                take_from_facts(remaining, "true_false")
+            else:
+                before = len(selected)
+                take_from_facts(remaining, "short_answer")
+                take_from_terms(remaining - (len(selected) - before), "short_answer")
+
+    return selected[:question_count]
+
+
+# --------------------------------------------------------------------------- answer evaluation
+
+
+def _normalize_text(value: str) -> str:
+    text = (value or "").strip().lower()
+    text = re.sub(r"[\s\u00a0]+", " ", text)
+    text = text.strip(" .,;:!?\"'")
+    return text
+
+
+_NUM_UNIT_RE = re.compile(
+    r"(-?\d[\d,]*(?:\.\d+)?)\s*(%|million|billion|thousand|days?|weeks?|months?|years?|hours?|minutes?|seconds?)?",
+    re.I,
+)
+
+
+def _leading_number_and_unit(value: str) -> tuple[float | None, str]:
+    match = _NUM_UNIT_RE.search(value.replace("$", " ").replace(",", ""))
+    if not match:
+        return None, ""
+    try:
+        number = float(match.group(1))
+    except ValueError:
+        return None, ""
+    unit = (match.group(2) or "").strip().lower().rstrip("s")
+    return number, unit
+
+
+def short_answer_matches(selected: Any, expected: str) -> bool:
+    """Lenient check for short-answer grading (numbers, units, text containment)."""
+    if selected is None:
+        return False
+    selected_text = str(selected).strip()
+    if not selected_text:
+        return False
+    sel_norm = _normalize_text(selected_text)
+    exp_norm = _normalize_text(expected)
+    if not sel_norm:
+        return False
+    if sel_norm == exp_norm:
+        return True
+
+    sel_num, sel_unit = _leading_number_and_unit(selected_text)
+    exp_num, exp_unit = _leading_number_and_unit(expected)
+    if sel_num is not None and exp_num is not None:
+        if abs(sel_num - exp_num) < 1e-6:
+            # Number matches; reject only when conflicting units were supplied.
+            if sel_unit and exp_unit and sel_unit != exp_unit:
+                return False
+            return True
+        return False
+
+    # Text answers (key terms): allow exact-ish containment for multiword answers.
+    if len(exp_norm) >= 3 and len(sel_norm) >= 3:
+        if exp_norm in sel_norm or sel_norm in exp_norm:
+            return True
+    return False
+
+
+# --------------------------------------------------------------------------- public/result helpers
+
+
+def public_question(question: dict[str, Any]) -> dict[str, Any]:
+    """Return the client-safe view of a question (no answers or explanations)."""
+    return {
+        "id": question.get("id", ""),
+        "question": question.get("question", ""),
+        "question_type": question.get("question_type", "mcq"),
+        "difficulty": question.get("difficulty", "medium"),
+        "options": question.get("options", {}) if question.get("question_type") == "mcq" else {},
+    }
+
+
+def _normalize_mcq_choice(selected: Any, options: dict[str, str]) -> str | None:
+    if selected is None:
+        return None
+    labels = list(options.keys())
+    if isinstance(selected, bool):
+        return None
+    if isinstance(selected, (int, float)):
+        idx = int(selected)
+        if 0 <= idx < len(labels):
+            return labels[idx]
+        return None
+    text = str(selected).strip()
+    if not text:
+        return None
+    upper = text.upper()
+    if upper in options:
+        return upper
+    for label, value in options.items():
+        if text.lower() == str(value).strip().lower():
+            return label
+    return None
+
+
+def _normalize_bool_choice(selected: Any) -> bool | None:
+    if isinstance(selected, bool):
+        return selected
+    if isinstance(selected, (int, float)) and not isinstance(selected, bool):
+        if selected == 1:
+            return True
+        if selected == 0:
+            return False
+        return None
+    text = str(selected).strip().lower()
+    if text in {"true", "t", "yes", "1"}:
+        return True
+    if text in {"false", "f", "no", "0"}:
+        return False
+    return None
+
+
+def grade_answer(question: dict[str, Any], selected: Any) -> tuple[bool, str | None, str]:
+    """Grade one response.
+
+    Returns (is_correct, selected_display, correct_display).
+    """
+    qtype = question.get("question_type", "mcq")
+
+    if qtype == "mcq":
+        options: dict[str, str] = question.get("options", {}) or {}
+        labels = list(options.keys())
+        correct_index = int(question.get("correct_answer_index", 0) or 0)
+        if 0 <= correct_index < len(labels):
+            correct_label = labels[correct_index]
+            correct_display = f"{correct_label}. {options[correct_label]}"
+        else:
+            correct_display = str(question.get("answer_text", ""))
+        chosen_label = _normalize_mcq_choice(selected, options)
+        if chosen_label is None:
+            return False, None, correct_display
+        selected_display = f"{chosen_label}. {options.get(chosen_label, '')}"
+        return chosen_label == correct_label, selected_display, correct_display
+
+    if qtype == "true_false":
+        correct = bool(question.get("correct_answer_bool", False))
+        correct_display = "True" if correct else "False"
+        chosen = _normalize_bool_choice(selected)
+        if chosen is None:
+            return False, None, correct_display
+        return chosen == correct, ("True" if chosen else "False"), correct_display
+
+    # short_answer
+    expected = str(question.get("answer_text", ""))
+    selected_text = None if selected is None else str(selected).strip()
+    if not selected_text:
+        return False, None, expected
+    return short_answer_matches(selected_text, expected), selected_text, expected
+
+
+def build_result(attempt_id: str, questions: Sequence[dict[str, Any]], answers: dict[str, Any] | None, time_taken_seconds: int) -> dict[str, Any]:
+    """Grade a full attempt and build a QuizResult-compatible dict."""
+    answers = answers or {}
+    details: list[dict[str, Any]] = []
+    score = 0
+    topic_stats: dict[str, dict[str, int]] = {}
+
+    for q in questions:
+        qid = q.get("id", "")
+        is_correct, selected_display, correct_display = grade_answer(q, answers.get(qid))
+        if is_correct:
+            score += 1
+        topic = str(q.get("topic") or q.get("source_section") or q.get("source_document") or "General")
+        stat = topic_stats.setdefault(topic, {"correct": 0, "total": 0})
+        stat["total"] += 1
+        if is_correct:
+            stat["correct"] += 1
+        details.append(
+            {
+                "id": qid,
+                "question": q.get("question", ""),
+                "question_type": q.get("question_type", "mcq"),
+                "difficulty": q.get("difficulty", "medium"),
+                "options": q.get("options", {}) if q.get("question_type") == "mcq" else {},
+                "selected_answer": selected_display,
+                "correct_answer": correct_display,
+                "is_correct": is_correct,
+                "explanation": q.get("explanation", ""),
+                "source_page": q.get("source_page"),
+                "source_document": q.get("source_document"),
+                "source_section": q.get("source_section") or None,
+            }
+        )
+
+    total = len(questions)
+    percentage = round((score / total) * 100, 1) if total else 0.0
+    topic_breakdown = [
+        {"topic": topic, "correct": stat["correct"], "total": stat["total"]}
+        for topic, stat in topic_stats.items()
+    ]
+    return {
+        "attempt_id": attempt_id,
+        "score": score,
+        "total": total,
+        "percentage": percentage,
+        "passed": percentage >= 70.0,
+        "time_taken_seconds": max(0, int(time_taken_seconds)),
+        "questions_details": details,
+        "topic_breakdown": topic_breakdown,
+    }
