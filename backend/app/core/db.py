@@ -61,7 +61,7 @@ def session_scope() -> Generator[Session, None, None]:
 
 
 def alembic_config():
-    """Build an Alembic config pointing at apps/api/alembic for the current database."""
+    """Build an Alembic config pointing at backend/alembic for the current database."""
     from alembic.config import Config
 
     api_dir = Path(__file__).resolve().parents[2]
