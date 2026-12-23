@@ -664,3 +664,11 @@ mark.pdf-search-hit {
   transition-duration: 0.001ms !important;
   scroll-behavior: auto !important;
 }
+
+/* ------------------------------------------------------------------ status banner offset */
+.status-banner-active .app-shell-root {
+  padding-top: 40px;
+}
+.status-banner-active .app-shell-sidebar {
+  top: 40px;
+}

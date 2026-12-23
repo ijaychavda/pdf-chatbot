@@ -24,6 +24,10 @@ export const DEFAULT_PREFERENCES: Preferences = {
   reduce_motion: false,
 };
 
+export type Role = "user" | "moderator" | "admin" | "super_admin";
+export type UserStatus = "active" | "suspended" | "pending_verification" | "deleted";
+export type PlanTier = "free" | "pro" | "enterprise";
+
 export interface User {
   id: string;
   email: string;
@@ -33,6 +37,15 @@ export interface User {
   preferences: Preferences;
   storage_quota_bytes: number;
   storage_used_bytes?: number;
+  role: Role;
+  status: UserStatus;
+  plan_tier: PlanTier;
+  daily_chat_limit: number | null;
+  daily_quiz_limit: number | null;
+  max_file_mb_override: number | null;
+  force_password_reset: boolean;
+  last_login_at: string | null;
+  last_active_at: string | null;
   created_at: string | null;
 }
 
@@ -398,4 +411,157 @@ export interface QuizStats {
   best_score: number;
   questions_answered: number;
   correct_answers: number;
+}
+
+/* ------------------------------------------------------------------ Admin */
+
+export interface PaginationMeta {
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface ImpersonationInfo {
+  impersonator_id: string;
+  impersonator_email: string | null;
+  impersonator_name: string | null;
+}
+
+export interface AdminUserRow extends User {
+  storage_used_bytes: number;
+  documents_count: number;
+  storage_usage_pct: number;
+  suspended_reason: string | null;
+  suspended_at: string | null;
+  deleted_at: string | null;
+}
+
+export interface AdminUserUsage {
+  documents: number;
+  pages: number;
+  chunks: number;
+  storage_used_bytes: number;
+  storage_quota_bytes: number;
+  storage_usage_pct: number;
+  collections: number;
+  conversations: number;
+  messages: number;
+  saved_notes: number;
+  quizzes_total: number;
+  quizzes_completed: number;
+  avg_quiz_score: number;
+  active_sessions: number;
+}
+
+export interface AuditLogOut {
+  id: string;
+  actor_user_id: string | null;
+  actor_email: string | null;
+  action: string;
+  target_type: string;
+  target_id: string | null;
+  before_json: Record<string, unknown> | null;
+  after_json: Record<string, unknown> | null;
+  ip_address: string | null;
+  user_agent: string | null;
+  created_at: string | null;
+}
+
+export interface AdminUserDetail {
+  user: AdminUserRow;
+  usage: AdminUserUsage;
+  recent_audit_logs: AuditLogOut[];
+}
+
+export interface AdminUserListResponse extends PaginationMeta {
+  items: AdminUserRow[];
+}
+
+export interface AdminOverview {
+  users: {
+    total: number;
+    active: number;
+    suspended: number;
+    deleted: number;
+    new_7d: number;
+    new_30d: number;
+  };
+  documents: {
+    total: number;
+    ready: number;
+    by_status: Record<string, number>;
+    scanned: number;
+    ocr_pages: number;
+    pages: number;
+    chunks: number;
+  };
+  storage: {
+    used_bytes: number;
+    quota_bytes: number;
+    usage_pct: number;
+  };
+  content: {
+    conversations: number;
+    messages: number;
+    saved_notes: number;
+    collections: number;
+  };
+  ai: {
+    avg_latency_ms: number | null;
+    prompt_tokens: number;
+    output_tokens: number;
+    tokens_total: number;
+    thumbs_up: number;
+    thumbs_down: number;
+    thumbs_up_ratio: number | null;
+    quizzes_total: number;
+    quizzes_completed: number;
+    avg_quiz_score: number;
+  };
+  sessions: {
+    active: number;
+  };
+  system: {
+    status: string;
+    database: string;
+    storage: string;
+    ai_mode: string;
+    embedding_mode: string;
+    llm_model: string | null;
+    embedding_model: string;
+  };
+}
+
+export interface AdminSessionRow {
+  id: string;
+  user_id: string;
+  user_email: string;
+  user_full_name: string;
+  user_role: Role;
+  device_label: string;
+  user_agent: string | null;
+  ip_address: string | null;
+  created_at: string | null;
+  last_used_at: string | null;
+  expires_at: string | null;
+}
+
+export interface AdminSessionListResponse extends PaginationMeta {
+  items: AdminSessionRow[];
+}
+
+export interface AuditLogListResponse extends PaginationMeta {
+  items: AuditLogOut[];
+}
+
+export interface PublicConfig {
+  maintenance_mode: boolean;
+  signup_open: boolean;
+  announcements: Array<{
+    id: string;
+    title: string;
+    body: string;
+    severity: "info" | "warning" | "critical";
+  }>;
+  feature_flags: Record<string, boolean>;
 }

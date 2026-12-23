@@ -1,5 +1,11 @@
 import { createSSEParser } from "@/lib/sse";
 import type {
+  AdminOverview,
+  AdminSessionListResponse,
+  AdminUserDetail,
+  AdminUserListResponse,
+  AdminUserRow,
+  AuditLogListResponse,
   AuthProviders,
   CollectionOut,
   ConversationCard,
@@ -10,7 +16,9 @@ import type {
   DocumentOut,
   DoneEvent,
   HealthOut,
+  ImpersonationInfo,
   Preferences,
+  PublicConfig,
   QuizAttemptOut,
   QuizConfig,
   QuizHistoryResponse,
@@ -275,6 +283,75 @@ export interface SavedListParams {
   offset?: number;
 }
 
+export interface AdminUserListParams {
+  search?: string;
+  role?: string;
+  status?: string;
+  plan_tier?: string;
+  email_verified?: boolean;
+  created_from?: string;
+  created_to?: string;
+  storage_min_pct?: number;
+  storage_max_pct?: number;
+  sort?: "created_desc" | "created_asc" | "name" | "email" | "last_login" | "storage";
+  limit?: number;
+  offset?: number;
+}
+
+export interface AdminUserCreatePayload {
+  email: string;
+  full_name: string;
+  password?: string;
+  role?: string;
+  plan_tier?: string;
+  storage_quota_bytes?: number;
+  daily_chat_limit?: number | null;
+  daily_quiz_limit?: number | null;
+  max_file_mb_override?: number | null;
+  email_verified?: boolean;
+  force_password_reset?: boolean;
+}
+
+export interface AdminUserUpdatePayload {
+  full_name?: string;
+  email?: string;
+  role?: string;
+  plan_tier?: string;
+  storage_quota_bytes?: number;
+  daily_chat_limit?: number | null;
+  daily_quiz_limit?: number | null;
+  max_file_mb_override?: number | null;
+  email_verified?: boolean;
+  force_password_reset?: boolean;
+}
+
+export interface AdminAuditListParams {
+  actor_user_id?: string;
+  action?: string;
+  target_type?: string;
+  target_id?: string;
+  search?: string;
+  date_from?: string;
+  date_to?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface AdminSessionListParams {
+  search?: string;
+  user_id?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface AdminBulkPayload {
+  action: "suspend" | "activate" | "change_plan" | "adjust_quota" | "soft_delete";
+  user_ids: string[];
+  reason?: string;
+  plan_tier?: string;
+  storage_quota_bytes?: number;
+}
+
 export interface StreamCallbacks {
   onSources?: (data: SourcesEvent) => void;
   onToken?: (text: string) => void;
@@ -318,7 +395,7 @@ export const api = {
   },
 
   me: {
-    get: () => request<{ user: User }>("/me"),
+    get: () => request<{ user: User; impersonating?: ImpersonationInfo | null }>("/me"),
     update: (payload: { full_name?: string; avatar_url?: string | null; preferences?: Partial<Preferences> }) =>
       request<{ user: User }>("/me", { method: "PATCH", body: payload }),
     changePassword: (current_password: string, new_password: string) =>
@@ -422,6 +499,81 @@ export const api = {
       request<QuizHistoryResponse>(`/quiz/history${toQuery({ ...params })}`),
     stats: () => request<QuizStats>("/quiz/stats"),
     remove: (attemptId: string) => request<void>(`/quiz/${attemptId}`, { method: "DELETE" }),
+  },
+
+  config: {
+    public: () => request<PublicConfig>("/config/public"),
+  },
+
+  admin: {
+    overview: () => request<AdminOverview>("/admin/overview"),
+    users: {
+      list: (params: AdminUserListParams = {}) =>
+        request<AdminUserListResponse>(`/admin/users${toQuery({ ...params })}`),
+      get: (id: string) => request<AdminUserDetail>(`/admin/users/${id}`),
+      create: (payload: AdminUserCreatePayload) =>
+        request<{ user: AdminUserRow; temporary_password: string | null }>("/admin/users", {
+          method: "POST",
+          body: payload,
+        }),
+      update: (id: string, payload: AdminUserUpdatePayload) =>
+        request<{ user: AdminUserRow }>(`/admin/users/${id}`, { method: "PATCH", body: payload }),
+      suspend: (id: string, reason: string) =>
+        request<{ user: AdminUserRow; sessions_revoked: number }>(`/admin/users/${id}/suspend`, {
+          method: "POST",
+          body: { reason },
+        }),
+      activate: (id: string) =>
+        request<{ user: AdminUserRow }>(`/admin/users/${id}/activate`, { method: "POST" }),
+      resetPassword: (id: string, force_reset = false) =>
+        request<{
+          reset_token: string;
+          reset_url: string;
+          expires_in_minutes: number;
+          force_reset: boolean;
+          sessions_revoked: number;
+        }>(`/admin/users/${id}/reset-password`, { method: "POST", body: { force_reset } }),
+      revokeSessions: (id: string, sessionId?: string) =>
+        request<{ ok: boolean; revoked: number }>(
+          `/admin/users/${id}/revoke-sessions${toQuery({ session_id: sessionId })}`,
+          { method: "POST" },
+        ),
+      impersonate: (id: string) =>
+        request<{ impersonating: AdminUserRow; expires_at: string | null; csrf_token: string }>(
+          `/admin/users/${id}/impersonate`,
+          { method: "POST" },
+        ),
+      stopImpersonation: () =>
+        request<{ stopped: boolean; user: User; csrf_token: string }>("/admin/impersonation/stop", {
+          method: "POST",
+        }),
+      remove: (id: string, payload: { password: string }, mode: "soft" | "hard" = "soft") =>
+        request<{ ok: boolean; mode: "soft" | "hard"; deleted_files?: number; sessions_revoked?: number }>(
+          `/admin/users/${id}${toQuery({ mode })}`,
+          { method: "DELETE", body: payload },
+        ),
+      bulk: (payload: AdminBulkPayload) =>
+        request<{ updated: string[]; skipped: Array<{ id: string; reason: string }> }>(
+          "/admin/users/bulk",
+          { method: "POST", body: payload },
+        ),
+      export: (params: AdminUserListParams = {}, format: "csv" | "json" = "csv") =>
+        requestBlob(`/admin/users/export${toQuery({ ...params, format })}`),
+    },
+    auditLogs: {
+      list: (params: AdminAuditListParams = {}) =>
+        request<AuditLogListResponse>(`/admin/audit-logs${toQuery({ ...params })}`),
+      export: (params: AdminAuditListParams = {}, format: "csv" | "json" = "csv") =>
+        requestBlob(`/admin/audit-logs/export${toQuery({ ...params, format })}`),
+    },
+    sessions: {
+      list: (params: AdminSessionListParams = {}) =>
+        request<AdminSessionListResponse>(`/admin/sessions${toQuery({ ...params })}`),
+      revoke: (id: string) =>
+        request<{ ok: boolean; revoked: boolean; signed_out: boolean }>(`/admin/sessions/${id}`, {
+          method: "DELETE",
+        }),
+    },
   },
 };
 

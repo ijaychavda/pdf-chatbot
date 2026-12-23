@@ -7,6 +7,7 @@ from typing import Any
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     DateTime,
     Float,
@@ -69,6 +70,11 @@ class VectorType(TypeDecorator):
 
 EMBEDDING_DIM = get_settings().embedding_dim
 
+USER_ROLES = ("user", "moderator", "admin", "super_admin")
+ADMIN_ROLES = ("admin", "super_admin")
+USER_STATUSES = ("active", "suspended", "pending_verification", "deleted")
+PLAN_TIERS = ("free", "pro", "enterprise")
+
 
 class User(Base):
     __tablename__ = "users"
@@ -80,9 +86,42 @@ class User(Base):
     avatar_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     email_verified: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     preferences: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
-    storage_quota_b: Mapped[int] = mapped_column(Integer, default=524_288_000, nullable=False)
+    storage_quota_b: Mapped[int] = mapped_column(BigInteger, default=524_288_000, nullable=False)
+    role: Mapped[str] = mapped_column(String(24), default="user", nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(24), default="active", nullable=False, index=True)
+    suspended_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    suspended_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    plan_tier: Mapped[str] = mapped_column(String(24), default="free", nullable=False, index=True)
+    daily_chat_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    daily_quiz_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    max_file_mb_override: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_active_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    force_password_reset: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+    __table_args__ = (
+        Index("idx_audit_logs_created_at", "created_at"),
+        Index("idx_audit_logs_actor", "actor_user_id"),
+        Index("idx_audit_logs_target", "target_type", "target_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    actor_user_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    actor_email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    action: Mapped[str] = mapped_column(String(100), nullable=False)
+    target_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    target_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    before_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    after_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    user_agent: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
 
 class UserSession(Base):
@@ -147,7 +186,7 @@ class Document(Base):
     original_name: Mapped[str] = mapped_column(String(300), nullable=False)
     storage_key: Mapped[str] = mapped_column(String(500), nullable=False)
     sha256_hash: Mapped[str] = mapped_column(String(64), nullable=False)
-    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
     page_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     is_scanned: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     ocr_pages: Mapped[int] = mapped_column(Integer, default=0, nullable=False)

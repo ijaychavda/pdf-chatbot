@@ -483,15 +483,75 @@ def seed_demo(*, force: bool = False, reset: bool = False) -> dict[str, Any]:
         return _run_seed(db, reset=reset)
 
 
+def seed_admin(
+    *,
+    email: str,
+    full_name: str,
+    password: str,
+    role: str = "admin",
+) -> dict[str, Any]:
+    """Dev-only helper to seed a staff account. Never runs when ENVIRONMENT=production."""
+    settings = get_settings()
+    if settings.is_production:
+        return {"created": False, "reason": "Refusing to seed an admin account in production."}
+    from app.models import USER_ROLES
+    from app.schemas import Preferences, _validate_password
+
+    normalized = (email or "").strip().lower()
+    if not normalized or "@" not in normalized:
+        raise ValueError("A valid email is required.")
+    if role not in USER_ROLES:
+        raise ValueError(f"Role must be one of: {', '.join(USER_ROLES)}.")
+    _validate_password(password)
+    with session_scope() as db:
+        existing = db.scalar(select(User).where(User.email == normalized))
+        if existing is not None:
+            return {"created": False, "reason": "An account with that email already exists.", "id": existing.id}
+        user = User(
+            email=normalized,
+            password_hash=hash_password(password),
+            full_name=" ".join(full_name.split())[:160] or "Seed Admin",
+            email_verified=True,
+            preferences=Preferences().model_dump(),
+            storage_quota_b=settings.default_storage_quota_bytes,
+            role=role,
+            status="active",
+            plan_tier="free",
+        )
+        db.add(user)
+        db.flush()
+        return {"created": True, "id": user.id, "email": user.email, "role": user.role}
+
+
 def main() -> None:  # pragma: no cover - CLI helper
     parser = argparse.ArgumentParser(description="Seed demo data for PDF Chatbot (RAG).")
     parser.add_argument("--reset", action="store_true", help="Delete and rebuild the existing demo account.")
     parser.add_argument("--force", action="store_true", help="Allow seeding when ENVIRONMENT=production.")
+    parser.add_argument(
+        "--with-admin",
+        action="store_true",
+        help="Also seed a dev admin from PDFCHAT_SEED_ADMIN_EMAIL / PDFCHAT_SEED_ADMIN_PASSWORD.",
+    )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     init_db()
     result = seed_demo(force=args.force, reset=args.reset)
     print(result)
+    if args.with_admin:
+        import os
+
+        email = os.environ.get("PDFCHAT_SEED_ADMIN_EMAIL", "")
+        password = os.environ.get("PDFCHAT_SEED_ADMIN_PASSWORD", "")
+        if not email or not password:
+            print("Skipping admin seed: set PDFCHAT_SEED_ADMIN_EMAIL and PDFCHAT_SEED_ADMIN_PASSWORD.")
+            return
+        admin_result = seed_admin(
+            email=email,
+            full_name=os.environ.get("PDFCHAT_SEED_ADMIN_NAME", "Seed Admin"),
+            password=password,
+            role=os.environ.get("PDFCHAT_SEED_ADMIN_ROLE", "admin"),
+        )
+        print(admin_result)
 
 
 if __name__ == "__main__":  # pragma: no cover

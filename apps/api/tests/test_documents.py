@@ -52,6 +52,14 @@ def test_upload_ingest_list_and_file_download(client):
     assert detail.json()["document"]["chunk_count"] == doc["chunk_count"]
 
 
+def test_multipage_pdf_uploads_and_indexes(client):
+    register(client)
+    doc = upload_one(client, "multi-page.pdf", SMALL)
+    assert doc["page_count"] >= 2
+    assert doc["status"] == "ready"
+    assert doc["chunk_count"] >= 1
+
+
 def test_duplicate_detection_and_validation_errors(client):
     register(client)
     first = upload(client, "small.pdf", SMALL)
