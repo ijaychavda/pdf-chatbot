@@ -34,6 +34,8 @@ def merged_preferences(user: User | None) -> dict[str, Any]:
         for key, value in user.preferences.items():
             if key in prefs:
                 prefs[key] = value
+        if user.preferences.get("oauth_provider") in {"google", "firebase"}:
+            prefs["oauth_provider"] = user.preferences["oauth_provider"]
     return prefs
 
 
@@ -50,6 +52,7 @@ def user_out(user: User, *, used_bytes: int | None = None) -> dict[str, Any]:
         "avatar_url": user.avatar_url,
         "email_verified": user.email_verified,
         "preferences": merged_preferences(user),
+        "has_password": bool(user.password_hash),
         "storage_quota_bytes": user.storage_quota_b,
         "role": user.role or "user",
         "status": user.status or "active",

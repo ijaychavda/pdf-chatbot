@@ -72,6 +72,8 @@ def test_webhooks_require_https_and_shares_reject_query_passwords(client):
 
 
 def test_mfa_totp_replay_is_rejected(client):
+    import time
+
     from app.services.mfa import totp_code
 
     user = new_client()
@@ -81,14 +83,15 @@ def test_mfa_totp_replay_is_rejected(client):
     secret = setup.json()["secret"]
     code = totp_code(secret)
     assert user.post("/api/v1/mfa/enable", json={"code": code}, headers=headers(user)).status_code == 200
+    next_code = totp_code(secret, for_time=time.time() + 30)
     first = new_client().post(
         "/api/v1/auth/login",
-        json={"email": data["email"], "password": data["password"], "mfa_code": code},
+        json={"email": data["email"], "password": data["password"], "mfa_code": next_code},
     )
     assert first.status_code == 200, first.text
     replay = new_client().post(
         "/api/v1/auth/login",
-        json={"email": data["email"], "password": data["password"], "mfa_code": code},
+        json={"email": data["email"], "password": data["password"], "mfa_code": next_code},
     )
     assert replay.status_code == 401
 

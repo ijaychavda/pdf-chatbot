@@ -274,13 +274,16 @@ class IngestionManager:
 
                 owner = db.get(User, user_id)
                 user_limits = resolve_user_limits(db, owner) if owner is not None else {}
+                max_pages = user_limits.get("max_pages")
                 parsed = parse_file(
                     data,
                     filename=doc.original_name,
                     password=password,
                     progress_callback=progress,
-                    max_pages=user_limits.get("max_pages"),
+                    max_pages=max_pages,
                 )
+                if max_pages is not None and parsed.page_count > int(max_pages):
+                    raise PdfParseError(f"This document exceeds the {max_pages}-page limit for your plan.")
                 if password:
                     doc.requires_password = False
                     doc.error_message = None

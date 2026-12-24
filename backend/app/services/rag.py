@@ -23,7 +23,7 @@ from app.models import (
 )
 from app.schemas import Preferences
 from app.services.access import accessible_documents_clause
-from app.services.limits import increment_usage
+from app.services.limits import increment_usage, refund_daily_limit
 from app.services.llm import LLMError, get_llm
 from app.services.retrieval import RetrievedChunk, retrieve
 from app.services.text import (
@@ -797,6 +797,7 @@ def stream_rag_response(
         # unanswered question dangling in the thread.
         docs = get_scope_documents(db, user_id, conversation)
         if not docs:
+            refund_daily_limit(db, user_id, "chat")
             yield _sse(
                 "error",
                 {
@@ -815,6 +816,7 @@ def stream_rag_response(
                 .limit(1)
             ).first()
             if last_user is None:
+                refund_daily_limit(db, user_id, "chat")
                 yield _sse("error", {"code": "NOTHING_TO_REGENERATE", "message": "There is no question to regenerate yet."})
                 return
             current_user = last_user
@@ -830,6 +832,7 @@ def stream_rag_response(
             exclude_ids = [current_user.id] + ([previous_assistant.id] if previous_assistant else [])
         else:
             if not content or not content.strip():
+                refund_daily_limit(db, user_id, "chat")
                 yield _sse("error", {"code": "EMPTY_MESSAGE", "message": "Please type a question first."})
                 return
             question = content.strip()
@@ -853,7 +856,14 @@ def stream_rag_response(
         scope_doc_ids = [doc.id for doc in docs]
         citation_count = int(prefs.get("citation_count", 6))
         citation_count = max(3, min(10, citation_count))
-        result = retrieve(db, user_id=user_id, query=search_query, document_ids=scope_doc_ids, top_n=citation_count)
+        intent_hint = detect_intent(search_query, len(docs))
+        retrieve_top_n = citation_count
+        if intent_hint in {"summary", "compare"} and len(docs) > retrieve_top_n:
+            # Ensure every scoped document gets at least one passage in summary/compare answers.
+            retrieve_top_n = min(len(docs), 100)
+        result = retrieve(
+            db, user_id=user_id, query=search_query, document_ids=scope_doc_ids, top_n=retrieve_top_n
+        )
         strict = bool(prefs.get("strict_grounding", True))
         general_mode = (not result.sufficient_evidence) and (llm is not None) and (not strict)
 

@@ -607,10 +607,17 @@ def test_delete_soft_vs_hard_file_cleanup_and_bulk_actions(client):
         assert user_row["storage_quota_bytes"] == 123_456_789
     soft_bulk = super_c.post(
         "/api/v1/admin/users/bulk",
-        json={"action": "soft_delete", "user_ids": bulk_ids},
+        json={"action": "soft_delete", "user_ids": bulk_ids, "password": super_pw},
         headers=headers(super_c),
     )
     assert soft_bulk.status_code == 200 and len(soft_bulk.json()["updated"]) == 3
+    # Bulk soft-delete without re-auth confirmation is rejected.
+    denied = super_c.post(
+        "/api/v1/admin/users/bulk",
+        json={"action": "soft_delete", "user_ids": bulk_ids},
+        headers=headers(super_c),
+    )
+    assert denied.status_code == 400
 
     # Missing required params are rejected.
     assert super_c.post(

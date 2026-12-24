@@ -64,7 +64,7 @@ class ResetPasswordRequest(BaseModel):
 
 
 class ChangePasswordRequest(BaseModel):
-    current_password: str = Field(min_length=1, max_length=128)
+    current_password: str | None = Field(default=None, max_length=128)
     new_password: str = Field(min_length=8, max_length=128)
 
     _validate_pw = field_validator("new_password")(_validate_password)
@@ -317,6 +317,7 @@ class AdminBulkActionRequest(BaseModel):
     reason: str | None = Field(default=None, max_length=500)
     plan_tier: PlanTier | None = None
     storage_quota_bytes: int | None = Field(default=None, ge=0)
+    password: str | None = Field(default=None, max_length=128)
 
 
 class AdminResetPasswordRequest(BaseModel):
@@ -346,6 +347,14 @@ class QuizQuestionPublic(BaseModel):
     question_type: str
     difficulty: str
     options: dict[str, str] = Field(default_factory=dict)
+    correct_answer_index: int | None = None
+    correct_answer_bool: bool | None = None
+    answer_text: str | None = None
+    explanation: str = ""
+    source_document: str = ""
+    source_page: int = 1
+    source_section: str = ""
+    topic: str | None = None
 
 
 class QuizQuestionResult(BaseModel):
@@ -382,6 +391,7 @@ class QuizResult(BaseModel):
 
 class QuizAttemptOut(BaseModel):
     quiz_id: str
+    title: str | None = None
     config: QuizConfig
     questions: list[QuizQuestionPublic] = Field(default_factory=list)
     total_questions: int = 0

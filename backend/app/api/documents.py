@@ -144,7 +144,6 @@ def upload_documents(
     limits = resolve_user_limits(db, user)
     storage = get_storage()
     names = _collection_names(db, user.id)
-    used = storage_used_bytes(db, user.id)
     items: list[dict[str, Any]] = []
     limit_mb = limits["max_file_mb"]
     max_bytes = limit_mb * 1024 * 1024
@@ -215,6 +214,9 @@ def upload_documents(
             item["document"] = _serialize(db, existing, names)
             items.append(item)
             continue
+        # Serialize quota checks per user on databases with row locking.
+        db.execute(select(User.id).where(User.id == user.id).with_for_update())
+        used = storage_used_bytes(db, user.id)
         if used + len(data) > quota_bytes:
             fail(
                 "QUOTA_EXCEEDED",
@@ -258,7 +260,6 @@ def upload_documents(
                 doc.progress_pct = 0
                 doc.stage_message = "Password required"
                 doc.error_message = "This PDF is password-protected. Enter the password to unlock it."
-                used += len(data)
                 increment_usage(db, user.id, uploads=1)
                 db.commit()
                 db.refresh(doc)
@@ -303,7 +304,6 @@ def upload_documents(
             fail("STORAGE_ERROR", "Could not save this file. Please try again.")
             continue
 
-        used += len(data)
         increment_usage(db, user.id, uploads=1)
         db.commit()
         ingestion_manager.enqueue(doc.id)
@@ -455,6 +455,7 @@ def import_document_from_url(
     existing = db.scalar(select(Document).where(Document.user_id == user.id, Document.sha256_hash == sha))
     if existing is not None:
         return {"document": _serialize(db, existing), "duplicate": True, "source_url": final_url}
+    db.execute(select(User.id).where(User.id == user.id).with_for_update())
     if storage_used_bytes(db, user.id) + len(data) > limits["storage_quota_bytes"]:
         raise HTTPException(status_code=400, detail="Importing this file would exceed your storage quota.")
     try:

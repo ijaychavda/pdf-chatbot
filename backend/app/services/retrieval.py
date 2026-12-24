@@ -204,13 +204,22 @@ def _intent_sampling(rows, doc_ids: list[str], top_n: int, rrf_k: int) -> list[R
     available = [doc_id for doc_id in doc_ids if grouped.get(doc_id)]
     if not available:
         return []
-    base_quota, remainder = divmod(top_n, len(available))
-    quota = max(1, base_quota)
+    if len(available) <= top_n:
+        base_quota, remainder = divmod(top_n, len(available))
+        targets = [
+            (doc_id, base_quota + (1 if pos < remainder else 0))
+            for pos, doc_id in enumerate(available)
+        ]
+    else:
+        # More documents than slots: spread the budget across the whole document list
+        # so later documents are not silently dropped.
+        step = len(available) / top_n
+        positions = sorted({min(len(available) - 1, int(i * step)) for i in range(top_n)})
+        targets = [(available[pos], 1) for pos in positions]
     picked: list[RetrievedChunk] = []
     rank = 0
-    for doc_pos, doc_id in enumerate(available):
+    for doc_id, want in targets:
         doc_rows = sorted(grouped[doc_id], key=lambda r: (r.page_number, r.id))
-        want = quota + (1 if doc_pos < remainder else 0)
         if len(doc_rows) <= want:
             selected = doc_rows
         elif want == 1:

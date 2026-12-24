@@ -443,7 +443,7 @@ def forgot_password(
     email = _normalize_email(payload.email)
     generic = "If an account exists for that email, we've sent a password reset link."
     user = db.scalar(select(User).where(User.email == email))
-    if user is None or not user.password_hash:
+    if user is None:
         return {"message": generic}
 
     now = utcnow()
@@ -717,7 +717,7 @@ def firebase_login(
     email = _normalize_email(str(claims.get("email") or ""))
     if not email:
         raise HTTPException(status_code=400, detail="Firebase did not return an email address.")
-    if claims.get("email_verified") is False:
+    if claims.get("email_verified") is not True:
         raise HTTPException(status_code=400, detail="Firebase did not confirm this email address.")
 
     user = db.scalar(select(User).where(User.email == email))
@@ -927,7 +927,7 @@ def _google_exchange_code(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail="Google did not return an email address."
         )
-    if userinfo.get("email_verified") is False:
+    if userinfo.get("email_verified") is not True:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Google did not confirm this email address. Verify it with Google and try again.",

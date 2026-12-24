@@ -56,6 +56,10 @@ const USER_NAV = [
 const ADMIN_NAV = [
   { href: "/admin", label: "Overview", icon: Activity, exact: true },
   { href: "/admin/users", label: "Users & Quotas", icon: Users, exact: false },
+  { href: "/admin/content", label: "Content", icon: Files, exact: false },
+  { href: "/admin/jobs", label: "Jobs", icon: Clock, exact: false },
+  { href: "/admin/ai", label: "AI & Plans", icon: BrainCircuit, exact: false },
+  { href: "/admin/security", label: "Security", icon: Shield, exact: false },
   { href: "/admin/system", label: "RAG Engine & Audit", icon: Cpu, exact: false },
 ];
 
@@ -412,7 +416,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         )}
 
         <main className={cn("flex-1 min-h-0", isChatRoom ? "overflow-hidden" : "overflow-y-auto pb-24 lg:pb-8")}>
-          {children}
+          {inAdminArea && !isAdmin ? (
+            <div className="mx-auto max-w-md px-4 py-20 text-center space-y-3">
+              <Shield className="mx-auto h-10 w-10 text-[var(--warning)]" />
+              <h1 className="text-[22px] font-bold">Admin access required</h1>
+              <p className="text-[13.5px] text-[var(--text-secondary)]">Sign in with an administrator account to open the Admin Console.</p>
+              <Link href="/dashboard" className="ios-btn-primary inline-block rounded-full px-5 py-2 text-[13.5px]">Back to Home</Link>
+            </div>
+          ) : (
+            children
+          )}
         </main>
 
         {/* Mobile iOS 5-Tab Bottom Bar (matches Canva Deck 2 Slide 5: Home, PDFs, Chat, Quiz, History) */}

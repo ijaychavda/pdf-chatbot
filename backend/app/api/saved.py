@@ -12,6 +12,7 @@ from app.core.sql_utils import like_pattern, json_array_contains
 from app.models import Conversation, Document, Message, SavedNote, User, utcnow
 from app.schemas import SavedNoteCreate, SavedNoteUpdate
 from app.serializers import saved_out
+from app.services.access import accessible_documents_clause
 from app.services.export import note_to_anki_csv, note_to_markdown, note_to_pdf
 from app.services.rag import derive_title
 
@@ -26,7 +27,7 @@ def _get_note(db: Session, user_id: str, note_id: str) -> SavedNote:
 
 
 def _available_docs(db: Session, user_id: str) -> set[str]:
-    return set(db.scalars(select(Document.id).where(Document.user_id == user_id)).all())
+    return set(db.scalars(select(Document.id).where(accessible_documents_clause(user_id))).all())
 
 
 def _note_tags(tags: list[str]) -> list[str]:

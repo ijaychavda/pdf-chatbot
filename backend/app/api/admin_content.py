@@ -139,6 +139,18 @@ def _audit(db: Session, actor: User, action: str, target_type: str, target_id: s
     )
 
 
+def _assert_can_manage_owner(db: Session, actor: User, user_id: str) -> User | None:
+    owner = db.get(User, user_id)
+    if owner is not None:
+        ensure_can_manage_user(actor, owner)
+    return owner
+
+
+def _assert_many_manageable(db: Session, actor: User, user_ids: set[str]) -> None:
+    for user_id in user_ids:
+        _assert_can_manage_owner(db, actor, user_id)
+
+
 # =========================================================================== Documents
 
 
@@ -253,6 +265,7 @@ def admin_upload_document(
             item["error"] = f"File exceeds {limits['max_file_mb']} MB limit."
             items.append(item)
             continue
+        db.execute(select(User.id).where(User.id == target.id).with_for_update())
         if storage_used_bytes(db, target.id) + len(data) > limits["storage_quota_bytes"]:
             item["error"] = "Upload would exceed the user's storage quota."
             items.append(item)
@@ -338,6 +351,7 @@ def admin_reindex_bulk(
                 ).all()
             )
         docs = list(db.scalars(select(Document).where(Document.id.in_(ids))).all()) if ids else []
+    _assert_many_manageable(db, actor, {doc.user_id for doc in docs})
     storage = get_storage()
     queued = 0
     skipped = 0
@@ -360,6 +374,7 @@ def admin_bulk_delete_documents(
     actor: User = Depends(require_moderator),
 ) -> dict[str, Any]:
     docs = list(db.scalars(select(Document).where(Document.id.in_(payload.ids))).all())
+    _assert_many_manageable(db, actor, {doc.user_id for doc in docs})
     keys = [doc.storage_key for doc in docs]
     ids = [doc.id for doc in docs]
     for doc in docs:
@@ -384,7 +399,7 @@ def admin_get_document(
     doc = db.get(Document, document_id)
     if doc is None:
         raise HTTPException(status_code=404, detail="Document not found.")
-    owner = db.get(User, doc.user_id)
+    owner = _assert_can_manage_owner(db, actor, doc.user_id)
     collection = db.get(Collection, doc.collection_id) if doc.collection_id else None
     jobs = db.scalars(
         select(IngestionJob).where(IngestionJob.document_id == doc.id).order_by(IngestionJob.created_at.desc()).limit(20)
@@ -524,6 +539,7 @@ def admin_reindex_document(
     doc = db.get(Document, document_id)
     if doc is None:
         raise HTTPException(status_code=404, detail="Document not found.")
+    _assert_can_manage_owner(db, actor, doc.user_id)
     if doc.status in PROCESSING_STATUSES:
         raise HTTPException(status_code=409, detail="Document is already being indexed.")
     if doc.requires_password:
@@ -802,6 +818,7 @@ def admin_bulk_delete_conversations(
     actor: User = Depends(require_moderator),
 ) -> dict[str, Any]:
     convs = list(db.scalars(select(Conversation).where(Conversation.id.in_(payload.ids))).all())
+    _assert_many_manageable(db, actor, {conv.user_id for conv in convs})
     ids = [c.id for c in convs]
     for conv in convs:
         db.delete(conv)
@@ -820,7 +837,7 @@ def admin_get_conversation(
     conv = db.get(Conversation, conversation_id)
     if conv is None:
         raise HTTPException(status_code=404, detail="Conversation not found.")
-    owner = db.get(User, conv.user_id)
+    owner = _assert_can_manage_owner(db, actor, conv.user_id)
     msgs = list(
         db.scalars(
             select(Message)
@@ -851,6 +868,7 @@ def admin_update_conversation(
     conv = db.get(Conversation, conversation_id)
     if conv is None:
         raise HTTPException(status_code=404, detail="Conversation not found.")
+    _assert_can_manage_owner(db, actor, conv.user_id)
     before = {"title": conv.title, "is_pinned": conv.is_pinned, "is_archived": conv.is_archived}
     fields = payload.model_fields_set
     if "title" in fields and payload.title:
@@ -885,6 +903,7 @@ def admin_delete_conversation(
     conv = db.get(Conversation, conversation_id)
     if conv is None:
         raise HTTPException(status_code=404, detail="Conversation not found.")
+    _assert_can_manage_owner(db, actor, conv.user_id)
     _audit(db, actor, "conversation.delete", "conversation", conv.id, request, before={"title": conv.title, "owner_id": conv.user_id})
     db.delete(conv)
     db.commit()
@@ -1101,7 +1120,7 @@ def admin_get_quiz(
     attempt = db.get(QuizAttempt, quiz_id)
     if attempt is None:
         raise HTTPException(status_code=404, detail="Quiz not found.")
-    owner = db.get(User, attempt.user_id)
+    owner = _assert_can_manage_owner(db, actor, attempt.user_id)
     _audit(db, actor, "quiz.inspect", "quiz", attempt.id, request, after={"owner_id": attempt.user_id})
     db.commit()
     result = None
@@ -1129,6 +1148,7 @@ def admin_update_quiz(
     attempt = db.get(QuizAttempt, quiz_id)
     if attempt is None:
         raise HTTPException(status_code=404, detail="Quiz not found.")
+    _assert_can_manage_owner(db, actor, attempt.user_id)
     before = {"title": attempt.title, "status": attempt.status, "config": dict(attempt.config or {})}
     fields = payload.model_fields_set
     if "title" in fields and payload.title:
@@ -1166,6 +1186,7 @@ def admin_delete_quiz(
     attempt = db.get(QuizAttempt, quiz_id)
     if attempt is None:
         raise HTTPException(status_code=404, detail="Quiz not found.")
+    _assert_can_manage_owner(db, actor, attempt.user_id)
     _audit(db, actor, "quiz.delete", "quiz", attempt.id, request, before={"title": attempt.title, "owner_id": attempt.user_id})
     db.delete(attempt)
     db.commit()

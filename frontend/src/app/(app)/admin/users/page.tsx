@@ -20,7 +20,7 @@ const AVATAR_BG = ["#5856D6", "#007AFF", "#FF3B30", "#34C759", "#FF9500"];
 
 export default function AdminUsersPage() {
   const { toast } = useToast();
-  const { refreshUser } = useAuth();
+  const { user, refreshUser } = useAuth();
   const [users, setUsers] = useState<AdminUserRow[]>([]);
   const [q, setQ] = useState("");
   const [filterBy, setFilterBy] = useState("all");
@@ -124,11 +124,15 @@ export default function AdminUsersPage() {
   };
 
   const handleDelete = async (u: AdminUserRow) => {
-    const password = window.prompt("Confirm your admin password to delete this user");
-    if (!password) return;
+    const confirmation = window.prompt(
+      user?.has_password
+        ? "Confirm your admin password to delete this user"
+        : "Type your admin account email to confirm deleting this user",
+    );
+    if (!confirmation) return;
     if (!window.confirm(`Soft-delete ${u.email}?`)) return;
     try {
-      await deleteAdminUser(u.id, password, "soft");
+      await deleteAdminUser(u.id, confirmation, "soft");
       await load();
       toast("User deleted", "info");
     } catch (err) {

@@ -46,6 +46,7 @@ from app.serializers import (
     storage_used_bytes,
     user_out,
 )
+from app.services.rag import get_scope_documents
 
 router = APIRouter(prefix="/me", tags=["me"])
 
@@ -109,7 +110,14 @@ def update_me(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail=f"{field}: {message}" if field else message,
             )
-        db_user.preferences = validated_prefs.model_dump()
+        stored_extra = {
+            key: value
+            for key, value in (db_user.preferences or {}).items()
+            if key == "oauth_provider"
+        }
+        saved_prefs = validated_prefs.model_dump()
+        saved_prefs.update(stored_extra)
+        db_user.preferences = saved_prefs
     db_user.updated_at = utcnow()
     db.commit()
     db.refresh(db_user)
@@ -131,13 +139,14 @@ def change_password(
             detail="You can't change the password while impersonating another account.",
         )
     db_user = _load_user(db, user.id)
-    if not verify_password(payload.current_password, db_user.password_hash):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Your current password is incorrect.")
-    if payload.current_password == payload.new_password:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Your new password must be different from your current password.",
-        )
+    if db_user.password_hash:
+        if not payload.current_password or not verify_password(payload.current_password, db_user.password_hash):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Your current password is incorrect.")
+        if payload.current_password == payload.new_password:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Your new password must be different from your current password.",
+            )
     db_user.password_hash = hash_password(payload.new_password)
     db_user.force_password_reset = False
     db_user.updated_at = utcnow()
@@ -224,7 +233,7 @@ def export_account(db: Session = Depends(get_db), user: User = Depends(get_curre
             conversation_out(
                 conv,
                 message_count=len(messages),
-                doc_count=len(docs_available),
+                doc_count=len(get_scope_documents(db, user.id, conv)),
                 last_message=(messages[-1].content[:160] if messages else None),
                 documents=None,
             )

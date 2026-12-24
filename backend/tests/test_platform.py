@@ -523,6 +523,8 @@ def test_developer_api_keys_and_webhook_ssrf(client):
 
 
 def test_mfa_setup_login_challenge_recovery_and_disable(client):
+    import time
+
     user = new_client()
     data = register(user, "mfa")
     setup = user.post("/api/v1/mfa/setup", headers=headers(user))
@@ -530,7 +532,11 @@ def test_mfa_setup_login_challenge_recovery_and_disable(client):
     secret = setup.json()["secret"]
     recovery = setup.json()["recovery_codes"]
     assert len(recovery) >= 4
-    enable = user.post("/api/v1/mfa/enable", json={"code": totp_code(secret)}, headers=headers(user))
+    enable = user.post(
+        "/api/v1/mfa/enable",
+        json={"code": totp_code(secret, for_time=time.time() - 30)},
+        headers=headers(user),
+    )
     assert enable.status_code == 200, enable.text
 
     other = new_client()
@@ -559,7 +565,9 @@ def test_mfa_setup_login_challenge_recovery_and_disable(client):
     assert status_after["remaining_recovery_codes"] == len(recovery) - 1
 
     disabled = other.post(
-        "/api/v1/mfa/disable", json={"code": totp_code(secret)}, headers=headers(other)
+        "/api/v1/mfa/disable",
+        json={"code": totp_code(secret, for_time=time.time() + 30)},
+        headers=headers(other),
     )
     assert disabled.status_code == 200, disabled.text
     login_again = new_client().post("/api/v1/auth/login", json={"email": data["email"], "password": data["password"]})

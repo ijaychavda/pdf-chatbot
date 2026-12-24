@@ -8,9 +8,13 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_admin, require_moderator
+from app.api.deps import (
+    confirm_admin_credentials,
+    ensure_can_manage_user,
+    require_admin,
+    require_moderator,
+)
 from app.core.db import get_db
-from app.core.security import verify_password
 from app.core.storage import LocalStorage, get_storage
 from app.models import Document, IngestionJob, User, utcnow
 from app.serializers import iso
@@ -114,6 +118,13 @@ def admin_retry_failed_jobs(
     queued: list[str] = []
     skipped = 0
     for doc in docs:
+        owner = db.get(User, doc.user_id)
+        if owner is not None:
+            try:
+                ensure_can_manage_user(actor, owner)
+            except HTTPException:
+                skipped += 1
+                continue
         try:
             if not storage.exists(doc.storage_key):
                 skipped += 1
@@ -181,10 +192,19 @@ def admin_retry_job(
     doc = db.get(Document, job.document_id)
     if doc is None:
         raise HTTPException(status_code=404, detail="Document not found.")
+    owner = db.get(User, doc.user_id)
+    if owner is not None:
+        ensure_can_manage_user(actor, owner)
     if doc.status in PROCESSING_STATUSES:
         raise HTTPException(status_code=409, detail="This document is already being processed.")
     if doc.requires_password:
         raise HTTPException(status_code=409, detail="Password-protected documents must be unlocked first.")
+    try:
+        file_exists = get_storage().exists(doc.storage_key)
+    except Exception:
+        file_exists = False
+    if not file_exists:
+        raise HTTPException(status_code=404, detail="Stored file not found.")
     new_job_id = ingestion_manager.enqueue(doc.id)
     record_audit(
         db,
@@ -209,6 +229,9 @@ def admin_cancel_job(
     job = db.get(IngestionJob, job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found.")
+    owner = db.get(User, job.user_id)
+    if owner is not None:
+        ensure_can_manage_user(actor, owner)
     if job.status in {"succeeded", "failed", "canceled"}:
         raise HTTPException(status_code=409, detail=f"Job is already {job.status}.")
     now = utcnow()
@@ -216,8 +239,15 @@ def admin_cancel_job(
     job.stage = "canceled"
     job.finished_at = now
     job.error_log = "Canceled by administrator"
+    other_active = db.scalar(
+        select(func.count(IngestionJob.id)).where(
+            IngestionJob.document_id == job.document_id,
+            IngestionJob.id != job.id,
+            IngestionJob.status.in_(("queued", "running")),
+        )
+    )
     doc = db.get(Document, job.document_id)
-    if doc is not None and doc.status in PROCESSING_STATUSES:
+    if doc is not None and doc.status in PROCESSING_STATUSES and not other_active:
         doc.status = "failed"
         doc.stage_message = "Canceled"
         doc.error_message = "Indexing was canceled by an administrator."
@@ -296,8 +326,7 @@ def admin_storage_cleanup(
     db: Session = Depends(get_db),
     actor: User = Depends(require_admin),
 ) -> dict[str, Any]:
-    if not verify_password(payload.password, actor.password_hash):
-        raise HTTPException(status_code=400, detail="Password confirmation failed.")
+    confirm_admin_credentials(actor, payload.password)
     referenced = set(db.scalars(select(Document.storage_key)).all())
     storage = get_storage()
     deleted: list[str] = []

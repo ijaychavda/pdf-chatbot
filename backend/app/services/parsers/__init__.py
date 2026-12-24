@@ -102,7 +102,8 @@ def _decode_text(data: bytes) -> str:
 
 
 def _estimate_pages(text: str) -> int:
-    return max(1, int(math.ceil(len(text) / 3000)))
+    # Form feeds create explicit pages, so count them as well as the length estimate.
+    return max(1, int(math.ceil(len(text) / 3000)), text.count("\f") + 1)
 
 
 def _split_into_pages(text: str) -> list[str]:
@@ -111,9 +112,12 @@ def _split_into_pages(text: str) -> list[str]:
     return [text]
 
 
-def _plain_text_parsed(text: str, *, markdown: bool = False) -> ParsedDocument:
+def _plain_text_parsed(text: str, *, markdown: bool = False, max_pages: int | None = None) -> ParsedDocument:
+    page_texts = _split_into_pages(text)
+    if max_pages is not None and len(page_texts) > max_pages:
+        raise PdfParseError(f"This document exceeds the {max_pages}-page limit for your plan.")
     pages: list[ParsedPage] = []
-    for idx, page_text in enumerate(_split_into_pages(text), start=1):
+    for idx, page_text in enumerate(page_texts, start=1):
         blocks: list[TextBlock] = []
         current_section: str | None = None
         for raw_para in re.split(r"\n\s*\n", page_text):
@@ -147,7 +151,7 @@ def _plain_text_parsed(text: str, *, markdown: bool = False) -> ParsedDocument:
     return ParsedDocument(page_count=len(pages), pages=pages, is_scanned=False, ocr_pages=0)
 
 
-def _csv_parsed(data: bytes) -> ParsedDocument:
+def _csv_parsed(data: bytes, *, max_pages: int | None = None) -> ParsedDocument:
     text = _decode_text(data)
     try:
         dialect = csv.Sniffer().sniff(text[:2048], delimiters=",;\t|")
@@ -173,7 +177,7 @@ def _csv_parsed(data: bytes) -> ParsedDocument:
         # Header-only CSV: emit the header row as content.
         lines = [" | ".join(header)]
     body = "\n\n".join(lines)
-    parsed = _plain_text_parsed(body)
+    parsed = _plain_text_parsed(body, max_pages=max_pages)
     for page in parsed.pages:
         for block in page.blocks:
             block.section_title = "CSV Data"
@@ -206,7 +210,7 @@ def _read_xml(zf: zipfile.ZipFile, name: str) -> ET.Element | None:
         return None
 
 
-def _docx_parsed(data: bytes) -> ParsedDocument:
+def _docx_parsed(data: bytes, *, max_pages: int | None = None) -> ParsedDocument:
     with _safe_zip(data) as zf:
         root = _read_xml(zf, "word/document.xml")
     if root is None:
@@ -233,6 +237,8 @@ def _docx_parsed(data: bytes) -> ParsedDocument:
         raise PdfParseError("No readable text could be extracted from this DOCX file.")
     full_text = "\n\n".join(text for _, text in paragraphs)
     page_count = max(1, int(math.ceil(len(full_text) / 3000)))
+    if max_pages is not None and page_count > max_pages:
+        raise PdfParseError(f"This document exceeds the {max_pages}-page limit for your plan.")
     pages: list[ParsedPage] = []
     per_page = max(1, int(math.ceil(len(paragraphs) / page_count)))
     for p_idx in range(page_count):
@@ -254,7 +260,7 @@ def _docx_parsed(data: bytes) -> ParsedDocument:
     return ParsedDocument(page_count=len(pages), pages=pages, is_scanned=False, ocr_pages=0)
 
 
-def _pptx_parsed(data: bytes) -> ParsedDocument:
+def _pptx_parsed(data: bytes, *, max_pages: int | None = None) -> ParsedDocument:
     with _safe_zip(data) as zf:
         slide_names = sorted(
             (n for n in zf.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)),
@@ -262,6 +268,8 @@ def _pptx_parsed(data: bytes) -> ParsedDocument:
         )
         if not slide_names:
             raise PdfParseError("No slides could be found in this PPTX file.")
+        if max_pages is not None and len(slide_names) > max_pages:
+            raise PdfParseError(f"This document exceeds the {max_pages}-page limit for your plan.")
         pages: list[ParsedPage] = []
         A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
         for idx, name in enumerate(slide_names, start=1):
@@ -289,7 +297,7 @@ def _pptx_parsed(data: bytes) -> ParsedDocument:
     return ParsedDocument(page_count=len(pages), pages=pages, is_scanned=False, ocr_pages=0)
 
 
-def _xlsx_parsed(data: bytes) -> ParsedDocument:
+def _xlsx_parsed(data: bytes, *, max_pages: int | None = None) -> ParsedDocument:
     with _safe_zip(data) as zf:
         shared: list[str] = []
         ss_root = _read_xml(zf, "xl/sharedStrings.xml")
@@ -303,6 +311,8 @@ def _xlsx_parsed(data: bytes) -> ParsedDocument:
         )
         if not sheet_names:
             raise PdfParseError("No sheets could be found in this XLSX file.")
+        if max_pages is not None and len(sheet_names) > max_pages:
+            raise PdfParseError(f"This document exceeds the {max_pages}-page limit for your plan.")
         pages: list[ParsedPage] = []
         ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
         for idx, name in enumerate(sheet_names, start=1):
@@ -374,15 +384,17 @@ def parse_file(
     if progress_callback:
         progress_callback("parsing", 30)
     if ext in {".txt", ".md"}:
-        parsed = _plain_text_parsed(_decode_text(data), markdown=(ext == ".md"))
+        parsed = _plain_text_parsed(_decode_text(data), markdown=(ext == ".md"), max_pages=max_pages)
     elif ext == ".csv":
-        parsed = _csv_parsed(data)
+        parsed = _csv_parsed(data, max_pages=max_pages)
     elif ext == ".docx":
-        parsed = _docx_parsed(data)
+        parsed = _docx_parsed(data, max_pages=max_pages)
     elif ext == ".pptx":
-        parsed = _pptx_parsed(data)
+        parsed = _pptx_parsed(data, max_pages=max_pages)
     else:
-        parsed = _xlsx_parsed(data)
+        parsed = _xlsx_parsed(data, max_pages=max_pages)
+    if max_pages is not None and parsed.page_count > max_pages:
+        raise PdfParseError(f"This document exceeds the {max_pages}-page limit for your plan.")
     if progress_callback:
         progress_callback("parsing", 45)
     return parsed

@@ -646,11 +646,15 @@ export default function ChatWorkspacePage() {
                     {/* Message Actions */}
                     <div className="flex flex-wrap items-center gap-1.5 px-1 text-[var(--text-tertiary)]">
                       <button
-                        onClick={() => {
-                          navigator.clipboard.writeText(msg.content);
-                          setCopiedId(msg.id);
-                          toast("Copied answer", "success");
-                          setTimeout(() => setCopiedId(null), 1500);
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(msg.content);
+                            setCopiedId(msg.id);
+                            toast("Copied answer", "success");
+                            setTimeout(() => setCopiedId(null), 1500);
+                          } catch {
+                            toast("Could not copy answer", "info");
+                          }
                         }}
                         className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
                       >

@@ -1054,6 +1054,17 @@ function normalizeQuizQuestion(raw: Record<string, unknown>, index: number): Qui
       : Object.keys(optionsRaw)
           .sort()
           .map((key) => String(optionsRaw[key]));
+  const correctIndex = isTf
+    ? typeof raw.correct_answer_bool === "boolean"
+      ? raw.correct_answer_bool
+        ? 0
+        : 1
+      : typeof raw.correct_answer_index === "number"
+        ? raw.correct_answer_index
+        : -1
+    : isShort
+      ? -1
+      : Number(raw.correct_answer_index ?? raw.correct_index ?? -1);
   return {
     id: String(raw.id || `q_${index}`),
     question_num: index + 1,
@@ -1063,9 +1074,9 @@ function normalizeQuizQuestion(raw: Record<string, unknown>, index: number): Qui
     question_type: isTf ? "tf" : isShort ? "short" : "mcq",
     prompt: String(raw.question || raw.prompt || ""),
     options,
-    correct_index: -1,
-    correct_answer: "",
-    explanation: "",
+    correct_index: Number.isFinite(correctIndex) ? correctIndex : -1,
+    correct_answer: String(raw.answer_text || raw.correct_answer || ""),
+    explanation: String(raw.explanation || ""),
     topic: (raw.topic as string | null) ?? null,
     selected_index: null,
     is_correct: undefined,
@@ -1399,7 +1410,7 @@ export async function listAdminUsers(search?: string, filterBy = "all"): Promise
       id: String(item.id),
       email: String(item.email || ""),
       full_name: String(item.full_name || "User"),
-      auth_provider: prefsRaw.oauth_provider === "google" ? "google" : "password",
+      auth_provider: prefsRaw.oauth_provider === "google" ? "google" : prefsRaw.oauth_provider === "firebase" ? "firebase" : "password",
       role,
       status: statusRaw === "active" ? "active" : "suspended",
       storage_quota_b: quota,

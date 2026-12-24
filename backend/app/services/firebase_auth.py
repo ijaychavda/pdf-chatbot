@@ -7,8 +7,19 @@ to enable Firebase sign-in. Until configured, callers receive a clear configurat
 from __future__ import annotations
 
 import json
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
+
+
+@lru_cache(maxsize=1)
+def _firebase_jwk_client() -> Any:
+    import jwt
+
+    return jwt.PyJWKClient(
+        "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com",
+        cache_keys=True,
+    )
 
 
 class FirebaseNotConfigured(RuntimeError):
@@ -35,9 +46,7 @@ def verify_firebase_id_token(id_token: str) -> dict[str, Any]:
 
     project_id = settings.firebase_project_id
     try:
-        client = jwt.PyJWKClient(
-            "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com"
-        )
+        client = _firebase_jwk_client()
         signing_key = client.get_signing_key_from_jwt(id_token)
         payload = jwt.decode(
             id_token,

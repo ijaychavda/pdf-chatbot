@@ -46,7 +46,12 @@ def deliver_webhook(db: Session, hook: Webhook, *, event: str, payload: dict, ma
         delivery.response_excerpt = f"Blocked URL: {exc}"[:300]
         delivery.status_code = None
         return delivery
-    secret = decrypt_secret(hook.secret_encrypted)
+    raw_secret = hook.secret_encrypted or ""
+    secret = decrypt_secret(raw_secret)
+    if not secret:
+        delivery.response_excerpt = "Webhook signing secret is unavailable; delivery blocked."
+        db.flush()
+        return delivery
     headers = {
         "Content-Type": "application/json",
         "X-PDFChat-Event": event,

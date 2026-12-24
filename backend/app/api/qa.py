@@ -4,17 +4,18 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, selectinload
 
-from app.api.deps import get_current_user
+from app.api.deps import enforce_rate_limit, get_current_user
 from app.core.db import get_db
 from app.core.sql_utils import like_pattern
 from app.models import Document, DocumentChunk, QABank, QAItem, QuizAttempt, User, utcnow
 from app.serializers import iso
 from app.services.access import accessible_documents_clause
+from app.services.limits import enforce_daily_limit
 from app.services.quiz_generator import SourceChunk, generate_quiz, public_question
 
 router = APIRouter(prefix="/qa", tags=["qa"])
@@ -148,9 +149,11 @@ def get_qa_bank(
 @router.post("/generate", status_code=status.HTTP_201_CREATED)
 def generate_qa_bank(
     payload: QAGenerateRequest,
+    request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
+    enforce_rate_limit(request, "qa:generate", 20, 3600, suffix=user.id)
     chunks, docs = _load_chunks(db, user, list(dict.fromkeys(payload.document_ids)))
     questions = generate_quiz(
         chunks,
@@ -163,6 +166,7 @@ def generate_qa_bank(
             status_code=422,
             detail="Could not extract Q&As from this selection. Try a document with more text.",
         )
+    enforce_daily_limit(db, user, "quiz")
     titles = [((doc.title or doc.original_name or "Document").strip()) for doc in docs]
     title = " + ".join(titles[:2])
     if len(titles) > 2:
@@ -218,10 +222,12 @@ def generate_qa_bank(
 @router.post("/{bank_id}/quiz", status_code=status.HTTP_201_CREATED)
 def create_quiz_from_qa_bank(
     bank_id: str,
+    request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     """Create an interactive quiz directly from the bank's extracted Q&A cards."""
+    enforce_rate_limit(request, "qa:quiz", 30, 3600, suffix=user.id)
     bank = _get_bank(db, user.id, bank_id)
     items = list(bank.items or [])
     if not items:
@@ -261,6 +267,7 @@ def create_quiz_from_qa_bank(
             )
         ],
     }
+    enforce_daily_limit(db, user, "quiz")
     started = utcnow()
     attempt = QuizAttempt(
         user_id=user.id,
@@ -279,6 +286,7 @@ def create_quiz_from_qa_bank(
     db.refresh(attempt)
     return {
         "quiz_id": attempt.id,
+        "title": attempt.title,
         "config": config,
         "questions": [public_question(q) for q in questions],
         "total_questions": len(questions),
