@@ -7,6 +7,7 @@ import { useToast } from "@/components/providers";
 import { SegmentedControl } from "@/components/ui/primitives";
 import {
   createSavedNote,
+  deleteQuiz,
   generateQuiz,
   generateWeakAreasQuiz,
   getQuizAttempt,
@@ -406,6 +407,28 @@ function QuizInner() {
                     </div>
                   ))}
                 </div>
+
+                {(latestAttempt.review_details || []).length > 0 ? (
+                  <div className="mt-6 space-y-2">
+                    <h3 className="text-[13.5px] font-bold">Answer review</h3>
+                    <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
+                      {(latestAttempt.review_details || []).map((item, idx) => (
+                        <details key={item.id || idx} className="rounded-2xl bg-[var(--bg-secondary)] px-3.5 py-2.5 text-[12.5px]">
+                          <summary className="flex cursor-pointer list-none items-center justify-between gap-2 font-semibold">
+                            <span className="truncate">{idx + 1}. {item.question}</span>
+                            <span className={item.is_correct ? "text-[var(--success)]" : "text-[var(--danger)]"}>{item.is_correct ? "Correct" : "Wrong"}</span>
+                          </summary>
+                          <div className="mt-1.5 space-y-1 text-[var(--text-secondary)]">
+                            {item.selected_answer ? <p>Your answer: {item.selected_answer}</p> : <p>No answer submitted</p>}
+                            <p>Correct answer: {item.correct_answer}</p>
+                            {item.explanation ? <p>{item.explanation}</p> : null}
+                            {item.source_page ? <p className="text-[11.5px] text-[var(--text-tertiary)]">Source: {item.source_document || "Document"}, p.{item.source_page}</p> : null}
+                          </div>
+                        </details>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
               </div>
 
               <div className="flex flex-wrap gap-2.5 pt-2">
@@ -443,16 +466,37 @@ function QuizInner() {
       {quizzes.length > 1 && (
         <div className="flex items-center gap-2 overflow-x-auto pb-1">
           {quizzes.map((q) => (
-            <button
-              key={q.id}
-              onClick={() => loadQuiz(q.id)}
-              className={cn(
-                "shrink-0 rounded-full px-3.5 py-1.5 text-[12px] font-semibold border transition",
-                activeQuiz?.id === q.id ? "bg-[var(--accent)] text-white border-transparent" : "bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--separator)]",
-              )}
-            >
-              {q.title} {q.latest_score != null ? `· ${q.latest_score}%` : ""}
-            </button>
+            <div key={q.id} className="flex shrink-0 items-center gap-1 rounded-full border border-[var(--separator)] bg-[var(--bg-surface)] pr-1">
+              <button
+                onClick={() => loadQuiz(q.id)}
+                className={cn(
+                  "rounded-full px-3.5 py-1.5 text-[12px] font-semibold transition",
+                  activeQuiz?.id === q.id ? "bg-[var(--accent)] text-white" : "text-[var(--text-secondary)]",
+                )}
+              >
+                {q.title} {q.latest_score != null ? `· ${q.latest_score}%` : ""}
+              </button>
+              <button
+                onClick={async () => {
+                  if (!window.confirm(`Delete quiz “${q.title}”?`)) return;
+                  try {
+                    await deleteQuiz(q.id);
+                    setQuizzes((prev) => prev.filter((item) => item.id !== q.id));
+                    if (activeQuiz?.id === q.id) {
+                      setActiveQuiz(null);
+                      setLatestAttempt(null);
+                    }
+                    toast("Quiz deleted", "info");
+                  } catch (err) {
+                    toast((err as Error).message, "error");
+                  }
+                }}
+                className="rounded-full px-1.5 py-1 text-[11px] text-[var(--text-tertiary)] hover:text-[var(--danger)]"
+                title="Delete quiz"
+              >
+                ×
+              </button>
+            </div>
           ))}
         </div>
       )}

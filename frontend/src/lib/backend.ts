@@ -1120,6 +1120,19 @@ function resultToAttempt(
   const score = Number(result.score || 0);
   const total = Number(result.total || 0);
   const percentage = Number(result.percentage ?? (total ? (score / total) * 100 : 0));
+  const review_details = details.map((raw) => {
+    const q = raw as Record<string, unknown>;
+    return {
+      id: String(q.id || ""),
+      question: String(q.question || ""),
+      selected_answer: q.selected_answer == null ? null : String(q.selected_answer),
+      correct_answer: String(q.correct_answer || ""),
+      is_correct: Boolean(q.is_correct),
+      explanation: String(q.explanation || ""),
+      source_page: q.source_page == null ? null : Number(q.source_page),
+      source_document: q.source_document == null ? null : String(q.source_document),
+    };
+  });
   return {
     id: String(result.attempt_id || quizId),
     quiz_id: String(result.attempt_id || quizId),
@@ -1130,6 +1143,7 @@ function resultToAttempt(
     passed: Boolean(result.passed ?? percentage >= 70),
     time_taken_sec: Number(result.time_taken_seconds || 0),
     page_breakdown,
+    review_details,
     created_at: new Date().toISOString(),
   };
 }
@@ -1291,6 +1305,18 @@ export async function generateWeakAreasQuiz(): Promise<{ quiz: QuizSummary }> {
   const quiz = normalizeQuizSummary(raw);
   rememberQuizId(quiz.id);
   return { quiz };
+}
+
+export async function deleteQuiz(quizId: string): Promise<void> {
+  await apiFetch(`${API}/quiz/${quizId}`, { method: "DELETE" });
+  if (typeof window !== "undefined") {
+    try {
+      const ids = storedQuizIds().filter((id) => id !== quizId);
+      window.localStorage.setItem(QUIZ_STORE_KEY, JSON.stringify(ids));
+    } catch {
+      // ignore storage errors
+    }
+  }
 }
 
 /* ------------------------------------------------------------------ admin */

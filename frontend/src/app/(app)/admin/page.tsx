@@ -90,9 +90,21 @@ export default function AdminOverviewPage() {
             Updated just now, all systems normal.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Link href="/admin/users" className="ios-btn-secondary rounded-full px-4 py-2 text-[13px] font-semibold">
             Users &amp; Quotas
+          </Link>
+          <Link href="/admin/content" className="ios-btn-secondary rounded-full px-4 py-2 text-[13px] font-semibold">
+            Content
+          </Link>
+          <Link href="/admin/jobs" className="ios-btn-secondary rounded-full px-4 py-2 text-[13px] font-semibold">
+            Jobs
+          </Link>
+          <Link href="/admin/security" className="ios-btn-secondary rounded-full px-4 py-2 text-[13px] font-semibold">
+            Security
+          </Link>
+          <Link href="/admin/ai" className="ios-btn-secondary rounded-full px-4 py-2 text-[13px] font-semibold">
+            AI &amp; Plans
           </Link>
           <Link href="/admin/system" className="ios-btn-primary rounded-full px-4 py-2 text-[13px]">
             RAG Engine &amp; Logs

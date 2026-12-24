@@ -8,6 +8,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import {
   ArrowLeft,
   ArrowUp,
+  Archive,
   Bookmark,
   Check,
   Copy,
@@ -15,12 +16,14 @@ import {
   FileText,
   Loader2,
   PanelLeft,
+  Pencil,
   Pin,
   Plus,
   Sparkles,
   Square,
   ThumbsDown,
   ThumbsUp,
+  Trash2,
   X,
 } from "lucide-react";
 import { useToast } from "@/components/providers";
@@ -30,6 +33,7 @@ import { apiFetch, streamChatMessage } from "@/lib/api";
 import {
   createSavedNote,
   createShareLink,
+  deleteConversation,
   downloadConversationExport,
   getConversationDetail,
   listDocuments,
@@ -294,6 +298,41 @@ export default function ChatWorkspacePage() {
     }
   };
 
+  const handleRenameConversation = async () => {
+    if (!conv) return;
+    const title = window.prompt("Rename conversation", conv.title);
+    if (!title || !title.trim() || title.trim() === conv.title) return;
+    try {
+      const res = await updateConversation(conv.id, { title: title.trim() });
+      setConv(res.conversation);
+      toast("Conversation renamed", "success");
+    } catch (err) {
+      toast((err as Error).message, "error");
+    }
+  };
+
+  const handleArchiveConversation = async () => {
+    if (!conv) return;
+    try {
+      await updateConversation(conv.id, { is_archived: true });
+      toast("Conversation archived", "info");
+      router.push("/history");
+    } catch (err) {
+      toast((err as Error).message, "error");
+    }
+  };
+
+  const handleDeleteConversation = async () => {
+    if (!conv || !window.confirm("Delete this conversation permanently?")) return;
+    try {
+      await deleteConversation(conv.id);
+      toast("Conversation deleted", "info");
+      router.push("/history");
+    } catch (err) {
+      toast((err as Error).message, "error");
+    }
+  };
+
   const handleUpdateScopeDocs = async (nextIds: string[]) => {
     if (!conv) return;
     try {
@@ -420,6 +459,27 @@ export default function ChatWorkspacePage() {
             title="Export chat"
           >
             <Download className="h-3.5 w-3.5" />
+          </button>
+          <button
+            onClick={() => void handleRenameConversation()}
+            className="flex h-8.5 w-8.5 items-center justify-center rounded-full bg-[var(--bg-secondary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            title="Rename chat"
+          >
+            <Pencil className="h-3.5 w-3.5" />
+          </button>
+          <button
+            onClick={() => void handleArchiveConversation()}
+            className="flex h-8.5 w-8.5 items-center justify-center rounded-full bg-[var(--bg-secondary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            title="Archive chat"
+          >
+            <Archive className="h-3.5 w-3.5" />
+          </button>
+          <button
+            onClick={() => void handleDeleteConversation()}
+            className="flex h-8.5 w-8.5 items-center justify-center rounded-full bg-[var(--bg-secondary)] text-[var(--text-secondary)] hover:text-[var(--danger)]"
+            title="Delete chat"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
           </button>
         </div>
       </header>

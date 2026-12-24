@@ -267,6 +267,16 @@ export interface QuizAttempt {
   time_taken_sec: number;
   page_breakdown: PageBreakdown[];
   review?: QuizQuestion[];
+  review_details?: Array<{
+    id: string;
+    question: string;
+    selected_answer?: string | null;
+    correct_answer?: string;
+    is_correct: boolean;
+    explanation?: string;
+    source_page?: number | null;
+    source_document?: string | null;
+  }>;
   created_at: string;
 }
 

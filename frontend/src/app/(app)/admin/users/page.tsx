@@ -1,10 +1,18 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Search } from "lucide-react";
-import { useToast } from "@/components/providers";
+import { Check, Plus, Search, UserCog } from "lucide-react";
+import { useAuth, useToast } from "@/components/providers";
 import { ModalSheet } from "@/components/ui/primitives";
-import { listAdminUsers, revokeAdminUserSessions, updateAdminUser } from "@/lib/backend";
+import {
+  createAdminUser,
+  deleteAdminUser,
+  impersonateAdminUser,
+  listAdminUsers,
+  resetAdminUserPassword,
+  revokeAdminUserSessions,
+  updateAdminUser,
+} from "@/lib/backend";
 import type { AdminUserRow, UserRole } from "@/lib/types";
 import { cn, formatBytes, getInitials } from "@/lib/utils";
 
@@ -12,12 +20,18 @@ const AVATAR_BG = ["#5856D6", "#007AFF", "#FF3B30", "#34C759", "#FF9500"];
 
 export default function AdminUsersPage() {
   const { toast } = useToast();
+  const { refreshUser } = useAuth();
   const [users, setUsers] = useState<AdminUserRow[]>([]);
   const [q, setQ] = useState("");
   const [filterBy, setFilterBy] = useState("all");
   const [editUser, setEditUser] = useState<AdminUserRow | null>(null);
   const [quotaMb, setQuotaMb] = useState(500);
   const [role, setRole] = useState<UserRole>("user");
+  const [createOpen, setCreateOpen] = useState(false);
+  const [newForm, setNewForm] = useState({ full_name: "", email: "", password: "", role: "user" as UserRole, force_password_reset: true });
+  const [tempPassword, setTempPassword] = useState("");
+  const [resetLink, setResetLink] = useState("");
+  const [impersonating, setImpersonating] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -67,16 +81,106 @@ export default function AdminUsersPage() {
     }
   };
 
+  const handleCreateUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const res = await createAdminUser({
+        full_name: newForm.full_name.trim(),
+        email: newForm.email.trim(),
+        password: newForm.password.trim() || undefined,
+        role: newForm.role,
+        force_password_reset: newForm.force_password_reset,
+      });
+      setTempPassword(res.temporary_password || "");
+      setCreateOpen(false);
+      setNewForm({ full_name: "", email: "", password: "", role: "user", force_password_reset: true });
+      await load();
+      toast("User created", "success");
+    } catch (err) {
+      toast((err as Error).message, "error");
+    }
+  };
+
+  const handleResetPassword = async (u: AdminUserRow) => {
+    try {
+      const res = await resetAdminUserPassword(u.id, true);
+      setResetLink(res.reset_url);
+      toast("Reset link generated", "success");
+    } catch (err) {
+      toast((err as Error).message, "error");
+    }
+  };
+
+  const handleImpersonate = async (u: AdminUserRow) => {
+    if (!window.confirm(`Impersonate ${u.email} for 30 minutes?`)) return;
+    try {
+      await impersonateAdminUser(u.id);
+      setImpersonating(true);
+      await refreshUser();
+      toast(`Impersonating ${u.email}`, "info");
+    } catch (err) {
+      toast((err as Error).message, "error");
+    }
+  };
+
+  const handleDelete = async (u: AdminUserRow) => {
+    const password = window.prompt("Confirm your admin password to delete this user");
+    if (!password) return;
+    if (!window.confirm(`Soft-delete ${u.email}?`)) return;
+    try {
+      await deleteAdminUser(u.id, password, "soft");
+      await load();
+      toast("User deleted", "info");
+    } catch (err) {
+      toast((err as Error).message, "error");
+    }
+  };
+
   return (
     <div className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-7 lg:px-8 space-y-5">
-      <div>
-        <h1 className="text-[32px] sm:text-[36px] font-bold tracking-[-0.03em] leading-tight">
-          Users &amp; Quotas
-        </h1>
-        <p className="mt-0.5 text-[14px] text-[var(--text-secondary)]">
-          Manage accounts, storage quotas per tenant, roles, and active sessions.
-        </p>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-[32px] sm:text-[36px] font-bold tracking-[-0.03em] leading-tight">
+            Users &amp; Quotas
+          </h1>
+          <p className="mt-0.5 text-[14px] text-[var(--text-secondary)]">
+            Manage accounts, storage quotas per tenant, roles, and active sessions.
+          </p>
+        </div>
+        <button onClick={() => setCreateOpen(true)} className="ios-btn-primary inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-[13px]">
+          <Plus className="h-4 w-4" /> New user
+        </button>
       </div>
+
+      {impersonating ? (
+        <button
+          onClick={async () => {
+            const { stopImpersonation } = await import("@/lib/backend");
+            try {
+              await stopImpersonation();
+              setImpersonating(false);
+              await refreshUser();
+              toast("Impersonation stopped", "info");
+            } catch (err) {
+              toast((err as Error).message, "error");
+            }
+          }}
+          className="w-full rounded-2xl bg-[var(--warning-soft)] px-4 py-2.5 text-[13px] font-semibold text-[var(--warning)]"
+        >
+          Stop impersonating
+        </button>
+      ) : null}
+
+      {tempPassword ? (
+        <p className="rounded-2xl bg-[var(--accent-soft)] px-4 py-2.5 text-[12.5px] text-[var(--accent)]">
+          Temporary password (copy now): <span className="font-mono font-semibold">{tempPassword}</span>
+        </p>
+      ) : null}
+      {resetLink ? (
+        <p className="break-all rounded-2xl bg-[var(--accent-soft)] px-4 py-2.5 text-[12.5px] text-[var(--accent)]">
+          Reset link (copy now): {resetLink}
+        </p>
+      ) : null}
 
       {/* Filter Bar (EXACT Canva Deck 2 Slide 2) */}
       <div className="flex flex-wrap items-center gap-2.5">
@@ -191,6 +295,15 @@ export default function AdminUsersPage() {
                     <button onClick={() => handleRevoke(u)} className="text-[var(--danger)] hover:underline">
                       Revoke Sessions
                     </button>
+                    <button onClick={() => void handleResetPassword(u)} className="text-[var(--accent)] hover:underline">
+                      Reset Password
+                    </button>
+                    <button onClick={() => void handleImpersonate(u)} className="text-[var(--accent)] hover:underline" title="Super admins only">
+                      <UserCog className="mr-0.5 inline h-3.5 w-3.5" />Impersonate
+                    </button>
+                    <button onClick={() => void handleDelete(u)} className="text-[var(--danger)] hover:underline">
+                      Delete
+                    </button>
                   </td>
                 </tr>
               );
@@ -217,6 +330,25 @@ export default function AdminUsersPage() {
             <input type="range" min={100} max={2000} step={50} value={quotaMb} onChange={(e) => setQuotaMb(Number(e.target.value))} className="w-full accent-[#007AFF]" />
           </div>
           <button type="submit" className="ios-btn-primary w-full rounded-full py-2.5 text-[14.5px]">Save Changes</button>
+        </form>
+      </ModalSheet>
+
+      <ModalSheet open={createOpen} onClose={() => setCreateOpen(false)} title="Create user" maxWidth="max-w-md">
+        <form onSubmit={handleCreateUser} className="space-y-3.5">
+          <input required value={newForm.full_name} onChange={(e) => setNewForm({ ...newForm, full_name: e.target.value })} placeholder="Full name" className="ios-input w-full px-3.5 py-2.5 text-[14px]" />
+          <input required type="email" value={newForm.email} onChange={(e) => setNewForm({ ...newForm, email: e.target.value })} placeholder="Email" className="ios-input w-full px-3.5 py-2.5 text-[14px]" />
+          <input type="password" value={newForm.password} onChange={(e) => setNewForm({ ...newForm, password: e.target.value })} placeholder="Password (leave empty to generate)" className="ios-input w-full px-3.5 py-2.5 text-[14px]" />
+          <select value={newForm.role} onChange={(e) => setNewForm({ ...newForm, role: e.target.value as UserRole })} className="ios-input w-full px-3.5 py-2.5 text-[14px]">
+            <option value="user">User</option>
+            <option value="moderator">Moderator</option>
+            <option value="admin">Admin</option>
+            <option value="super_admin">Super Admin</option>
+          </select>
+          <label className="flex items-center gap-2 text-[12.5px] text-[var(--text-secondary)]">
+            <input type="checkbox" checked={newForm.force_password_reset} onChange={(e) => setNewForm({ ...newForm, force_password_reset: e.target.checked })} />
+            Require password change at first login
+          </label>
+          <button type="submit" className="ios-btn-primary inline-flex w-full items-center justify-center gap-1.5 rounded-full py-2.5 text-[14.5px]"><Check className="h-4 w-4" /> Create user</button>
         </form>
       </ModalSheet>
     </div>
