@@ -14,6 +14,7 @@ UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 EXEMPT_EXACT = {
     "/api/v1/auth/login",
     "/api/v1/auth/register",
+    "/api/v1/auth/firebase",
     "/api/v1/auth/forgot-password",
     "/api/v1/auth/reset-password",
     "/api/v1/auth/verify-email",

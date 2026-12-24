@@ -58,7 +58,7 @@ export default function AdminOverviewPage() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    if (user?.role !== "admin") {
+    if (user?.role !== "admin" && user?.role !== "super_admin" && user?.role !== "moderator") {
       setLoading(false);
       return;
     }
@@ -68,12 +68,12 @@ export default function AdminOverviewPage() {
       .finally(() => setLoading(false));
   }, [user, toast]);
 
-  if (!loading && user?.role !== "admin") {
+  if (!loading && user?.role !== "admin" && user?.role !== "super_admin" && user?.role !== "moderator") {
     return (
       <div className="mx-auto max-w-md px-4 py-20 text-center space-y-3">
         <ShieldAlert className="mx-auto h-10 w-10 text-[var(--warning)]" />
         <h1 className="text-[22px] font-bold">Admin access required</h1>
-        <p className="text-[13.5px] text-[var(--text-secondary)]">Sign in with the demo admin account (`demo@pdfchat.local`) to open the Admin Console.</p>
+        <p className="text-[13.5px] text-[var(--text-secondary)]">Sign in with an administrator account to open the Admin Console.</p>
         <Link href="/dashboard" className="ios-btn-primary inline-block rounded-full px-5 py-2 text-[13.5px]">Back to Home</Link>
       </div>
     );

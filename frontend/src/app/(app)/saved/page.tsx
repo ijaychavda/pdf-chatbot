@@ -5,7 +5,7 @@ import { Bookmark, Search, Trash2 } from "lucide-react";
 import { useToast } from "@/components/providers";
 import { MessageMarkdown } from "@/components/chat/MessageMarkdown";
 import { EmptyState } from "@/components/ui/primitives";
-import { deleteSavedNote, listSavedNotes } from "@/lib/backend";
+import { createShareLink, deleteSavedNote, listSavedNotes } from "@/lib/backend";
 import type { SavedNote } from "@/lib/types";
 import { formatRelativeTime } from "@/lib/utils";
 
@@ -36,6 +36,23 @@ export default function SavedPage() {
       await deleteSavedNote(id);
       toast("Bookmark removed", "info");
       load();
+    } catch (err) {
+      toast((err as Error).message, "error");
+    }
+  };
+
+  const handleShare = async (id: string) => {
+    const password = window.prompt("Optional share password (leave empty for no password)") || undefined;
+    try {
+      const res = await createShareLink({ resource_type: "saved_note", resource_id: id, password: password || null });
+      const token = String(res.share.token || "");
+      const url = `${window.location.origin}/share/${token}`;
+      try {
+        await navigator.clipboard.writeText(url);
+        toast("Share link copied to clipboard", "success");
+      } catch {
+        window.prompt("Copy share link", url);
+      }
     } catch (err) {
       toast((err as Error).message, "error");
     }
@@ -79,13 +96,22 @@ export default function SavedPage() {
                   <h3 className="text-[16px] font-semibold tracking-tight">{n.title}</h3>
                   <p className="text-[12px] text-[var(--text-tertiary)]">{formatRelativeTime(n.created_at)}</p>
                 </div>
-                <button
-                  onClick={() => handleDelete(n.id)}
-                  className="rounded-lg p-1.5 text-[var(--text-tertiary)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
-                  title="Remove bookmark"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={() => void handleShare(n.id)}
+                    className="rounded-lg px-2 py-1.5 text-[12px] font-semibold text-[var(--accent)] hover:bg-[var(--accent-soft)]"
+                    title="Share note"
+                  >
+                    Share
+                  </button>
+                  <button
+                    onClick={() => handleDelete(n.id)}
+                    className="rounded-lg p-1.5 text-[var(--text-tertiary)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+                    title="Remove bookmark"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
               </div>
               <MessageMarkdown content={n.content} />
               {(n.tags?.length > 0 || n.citations?.length > 0) && (

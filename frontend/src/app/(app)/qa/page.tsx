@@ -7,9 +7,10 @@ import { useToast } from "@/components/providers";
 import { EmptyState, SegmentedControl } from "@/components/ui/primitives";
 import {
   bookmarkQAItem,
+  deleteQABank,
   downloadQABankExport,
   generateQABank,
-  generateQuiz,
+  generateQuizFromQABank,
   getQABank,
   listDocuments,
   listQABanks,
@@ -123,13 +124,7 @@ function QAPageInner() {
   const handleCreateQuiz = async () => {
     if (!activeBank) return;
     try {
-      const docIds = activeBank.document_ids?.length ? activeBank.document_ids : docs.map((d) => d.id);
-      const res = await generateQuiz({
-        document_ids: docIds,
-        count: Math.min(20, Math.max(5, activeBank.total_items || 10)),
-        difficulty: "mixed",
-        quiz_type: "mcq",
-      });
+      const res = await generateQuizFromQABank(activeBank.id);
       toast("Created quiz from this Q&A bank!", "success");
       router.push(`/quiz?quizId=${res.quiz.id}`);
     } catch (err) {
@@ -197,6 +192,23 @@ function QAPageInner() {
           </button>
           <button onClick={() => handleExport("md")} disabled={!activeBank} className="ios-btn-secondary rounded-full px-3 py-1.5 text-[12.5px] font-semibold">
             MD
+          </button>
+          <button
+            onClick={async () => {
+              if (!activeBank) return;
+              try {
+                await deleteQABank(activeBank.id);
+                setBanks((prev) => prev.filter((b) => b.id !== activeBank.id));
+                setActiveBank(null);
+                toast("Q&A bank deleted", "info");
+              } catch (err) {
+                toast((err as Error).message, "error");
+              }
+            }}
+            disabled={!activeBank}
+            className="rounded-full bg-[var(--danger-soft)] px-3 py-1.5 text-[12.5px] font-semibold text-[var(--danger)]"
+          >
+            Delete
           </button>
           <button onClick={handleCreateQuiz} disabled={!activeBank} className="ios-btn-primary rounded-full px-4 py-1.5 text-[12.5px]">
             Create Quiz

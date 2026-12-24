@@ -105,7 +105,7 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}, retried 
     throw new ApiError("Can't reach the server. Check your connection and make sure the API is running.", 0);
   }
 
-  const isAuthCall = /\/auth\/(login|register|refresh|forgot-password|reset-password|oauth|callback)/.test(path);
+  const isAuthCall = /\/auth\/(login|register|refresh|forgot-password|reset-password|oauth|callback|firebase)/.test(path);
   if (res.status === 401 && !retried && !isAuthCall) {
     const refreshed = await tryRefreshSession();
     if (refreshed) return apiFetch<T>(path, init, true);
@@ -206,6 +206,7 @@ export async function streamChatMessage(
   mode: string,
   callbacks: StreamCallbacks,
   signal?: AbortSignal,
+  regenerate = false,
 ): Promise<void> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -216,11 +217,11 @@ export async function streamChatMessage(
 
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}/conversations/${conversationId}/messages`, {
+    res = await fetch(`${API_BASE}/conversations/${conversationId}/${regenerate ? "regenerate" : "messages"}`, {
       method: "POST",
       headers,
       credentials: "include",
-      body: JSON.stringify({ content, mode }),
+      body: regenerate ? undefined : JSON.stringify({ content, mode }),
       signal,
     });
   } catch (error) {
@@ -231,7 +232,7 @@ export async function streamChatMessage(
 
   if (res.status === 401) {
     const refreshed = await tryRefreshSession();
-    if (refreshed) return streamChatMessage(conversationId, content, mode, callbacks, signal);
+    if (refreshed) return streamChatMessage(conversationId, content, mode, callbacks, signal, regenerate);
   }
 
   if (!res.ok || !res.body) {

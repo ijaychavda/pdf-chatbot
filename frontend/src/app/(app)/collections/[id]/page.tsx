@@ -1,0 +1,104 @@
+"use client";
+
+import React, { useEffect, useState } from "react";
+import Link from "next/link";
+import { useParams, useRouter } from "next/navigation";
+import { ArrowLeft, FileText } from "lucide-react";
+import { useToast } from "@/components/providers";
+import { EmptyState, StatusBadge } from "@/components/ui/primitives";
+import { apiFetch } from "@/lib/api";
+import { createConversation, deleteCollection, listDocuments, normalizeDocument, renameCollection } from "@/lib/backend";
+import type { PdfDocument } from "@/lib/types";
+
+export default function CollectionDetailPage() {
+  const params = useParams<{ id: string }>();
+  const id = typeof params.id === "string" ? params.id : "";
+  const router = useRouter();
+  const { toast } = useToast();
+  const [name, setName] = useState("Collection");
+  const [docs, setDocs] = useState<PdfDocument[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    if (!id) return;
+    apiFetch<{ collection: Record<string, unknown>; documents: Array<Record<string, unknown>> }>(
+      `/api/v1/collections/${id}`,
+    )
+      .then((res) => {
+        setName(String(res.collection.name || "Collection"));
+        setDocs((res.documents || []).map((d) => normalizeDocument(d)));
+      })
+      .catch((err) => toast((err as Error).message, "error"))
+      .finally(() => setLoading(false));
+  }, [id, toast]);
+
+  const startChat = async () => {
+    try {
+      const res = await createConversation({
+        scope_mode: "collection",
+        collection_id: id,
+        document_ids: [],
+        title: name,
+      });
+      router.push(`/chat/${res.conversation.id}`);
+    } catch (err) {
+      toast((err as Error).message, "error");
+    }
+  };
+
+  return (
+    <div className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-7 lg:px-8 space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <Link href="/library" className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[var(--accent)] hover:underline">
+            <ArrowLeft className="h-3.5 w-3.5" /> Library
+          </Link>
+          <h1 className="mt-2 text-[30px] font-bold tracking-tight">{name}</h1>
+          <p className="text-[13.5px] text-[var(--text-secondary)]">{docs.length} document{docs.length === 1 ? "" : "s"}</p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={async () => {
+              const next = window.prompt("Rename collection", name);
+              if (!next || !next.trim()) return;
+              try { await renameCollection(id, next.trim()); setName(next.trim()); } catch (err) { toast((err as Error).message, "error"); }
+            }}
+            className="ios-btn-secondary rounded-full px-4 py-2 text-[13px]"
+          >
+            Rename
+          </button>
+          <button
+            onClick={async () => {
+              if (!window.confirm("Delete this collection? Documents stay in your library.")) return;
+              try { await deleteCollection(id); router.replace("/library"); } catch (err) { toast((err as Error).message, "error"); }
+            }}
+            className="rounded-full bg-[var(--danger-soft)] px-4 py-2 text-[13px] font-semibold text-[var(--danger)]"
+          >
+            Delete
+          </button>
+          <button onClick={() => void startChat()} className="ios-btn-primary rounded-full px-5 py-2 text-[13.5px]">
+            Chat with collection
+          </button>
+        </div>
+      </div>
+      {loading ? (
+        <div className="ios-card h-32 animate-pulse" />
+      ) : docs.length === 0 ? (
+        <EmptyState icon={<FileText className="h-6 w-6" />} title="No documents in this collection" description="Move documents into this collection from the Library." />
+      ) : (
+        <div className="ios-card overflow-hidden divide-y divide-[var(--separator)]">
+          {docs.map((doc) => (
+            <div key={doc.id} className="flex items-center gap-3 px-4 py-3">
+              <FileText className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[14px] font-semibold">{doc.title}</p>
+                <p className="text-[11.5px] text-[var(--text-tertiary)]">{doc.page_count} pages · {doc.chunk_count || 0} chunks</p>
+              </div>
+              <StatusBadge status={doc.status} isScanned={doc.is_scanned} />
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -58,7 +58,7 @@ function QuizInner() {
   const [activeQuiz, setActiveQuiz] = useState<QuizSummary | null>(null);
 
   const [qIdx, setQIdx] = useState(0);
-  const [answers, setAnswers] = useState<Record<string, number>>({});
+  const [answers, setAnswers] = useState<Record<string, string | number>>({});
   const [checked, setChecked] = useState<boolean>(false);
   const [secondsLeft, setSecondsLeft] = useState(600);
   const [startTs, setStartTs] = useState<number>(Date.now());
@@ -176,7 +176,8 @@ function QuizInner() {
   };
 
   const currentQ = activeQuiz?.questions?.[qIdx];
-  const chosenIdx = currentQ ? answers[currentQ.id] : undefined;
+  const chosenValue = currentQ ? answers[currentQ.id] : undefined;
+  const chosenIdx = typeof chosenValue === "number" ? chosenValue : undefined;
   const totalQs = activeQuiz?.questions?.length || 1;
   const mm = String(Math.floor(secondsLeft / 60)).padStart(2, "0");
   const ss = String(secondsLeft % 60).padStart(2, "0");
@@ -267,35 +268,47 @@ function QuizInner() {
                   {currentQ.prompt}
                 </p>
 
-                <div className="space-y-2.5 pt-1">
-                  {currentQ.options.map((opt, idx) => {
-                    const selected = chosenIdx === idx;
-                    const letter = String.fromCharCode(65 + idx);
-                    return (
-                      <button
-                        key={idx}
-                        type="button"
-                        onClick={() => {
-                          setAnswers((p) => ({ ...p, [currentQ.id]: idx }));
-                          setChecked(true);
-                        }}
-                        className={cn(
-                          "flex w-full items-center gap-3 rounded-2xl px-4 py-3 text-left text-[13.5px] font-medium transition border",
-                          selected
-                            ? "bg-[var(--accent)] text-white border-transparent shadow-[0_4px_12px_rgba(0,122,255,0.25)]"
-                            : "bg-[var(--bg-secondary)] text-[var(--text-primary)] border-transparent hover:border-[var(--accent)]/40",
-                        )}
-                      >
-                        <span className={cn("font-bold", selected ? "text-white" : "text-[var(--text-tertiary)]")}>
-                          {letter}
-                        </span>
-                        <span className="flex-1 leading-snug">{opt}</span>
-                      </button>
-                    );
-                  })}
-                </div>
+                {currentQ.question_type === "short" ? (
+                  <div className="space-y-2 pt-1">
+                    <textarea
+                      rows={3}
+                      value={typeof chosenValue === "string" ? chosenValue : ""}
+                      onChange={(e) => setAnswers((p) => ({ ...p, [currentQ.id]: e.target.value.slice(0, 400) }))}
+                      placeholder="Type your answer…"
+                      className="ios-input w-full px-3.5 py-3 text-[14px]"
+                    />
+                  </div>
+                ) : (
+                  <div className="space-y-2.5 pt-1">
+                    {currentQ.options.map((opt, idx) => {
+                      const selected = chosenIdx === idx;
+                      const letter = currentQ.question_type === "tf" ? (idx === 0 ? "T" : "F") : String.fromCharCode(65 + idx);
+                      return (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => {
+                            setAnswers((p) => ({ ...p, [currentQ.id]: idx }));
+                            setChecked(true);
+                          }}
+                          className={cn(
+                            "flex w-full items-center gap-3 rounded-2xl px-4 py-3 text-left text-[13.5px] font-medium transition border",
+                            selected
+                              ? "bg-[var(--accent)] text-white border-transparent shadow-[0_4px_12px_rgba(0,122,255,0.25)]"
+                              : "bg-[var(--bg-secondary)] text-[var(--text-primary)] border-transparent hover:border-[var(--accent)]/40",
+                          )}
+                        >
+                          <span className={cn("font-bold", selected ? "text-white" : "text-[var(--text-tertiary)]")}>
+                            {letter}
+                          </span>
+                          <span className="flex-1 leading-snug">{opt}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
 
-                {checked && chosenIdx !== undefined && currentQ.correct_index >= 0 && (
+                {checked && chosenIdx !== undefined && currentQ.correct_index >= 0 && currentQ.question_type !== "short" && (
                   <div
                     className={cn(
                       "rounded-2xl px-4 py-3 text-[13px] leading-relaxed",
@@ -327,6 +340,10 @@ function QuizInner() {
                   >
                     Next question
                   </button>
+                ) : activeQuiz.status === "completed" ? (
+                  <span className="rounded-full bg-[var(--success-soft)] px-4 py-2 text-[12.5px] font-semibold text-[var(--success)]">
+                    Already submitted
+                  </span>
                 ) : (
                   <button
                     onClick={handleSubmit}

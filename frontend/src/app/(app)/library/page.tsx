@@ -19,10 +19,14 @@ import {
   createCollection,
   createConversation,
   deleteDocuments,
+  downloadDocumentsZip,
   generateQABank,
   generateQuiz,
+  importDocumentFromUrl,
   listCollections,
   listDocuments,
+  unlockDocument,
+  updateDocument,
 } from "@/lib/backend";
 import type { Collection, PdfDocument } from "@/lib/types";
 import { cn, formatBytes } from "@/lib/utils";
@@ -73,6 +77,60 @@ function LibraryInner() {
     const t = setTimeout(loadAll, 120);
     return () => clearTimeout(t);
   }, [loadAll]);
+
+  const hasProcessing = docs.some((doc) =>
+    ["queued", "parsing", "ocr", "indexing"].includes(doc.status),
+  );
+  useEffect(() => {
+    if (!hasProcessing) return;
+    const timer = window.setInterval(() => void loadAll(), 2000);
+    return () => window.clearInterval(timer);
+  }, [hasProcessing, loadAll]);
+
+  const handleUnlock = async (doc: PdfDocument) => {
+    const password = window.prompt(`Enter the password for “${doc.original_name}”`);
+    if (!password) return;
+    try {
+      await unlockDocument(doc.id, password);
+      toast("Document unlocked and queued for indexing", "success");
+      loadAll();
+    } catch (err) {
+      toast((err as Error).message, "error");
+    }
+  };
+
+  const handleRename = async (doc: PdfDocument) => {
+    const title = window.prompt("New document title", doc.title);
+    if (!title || !title.trim() || title.trim() === doc.title) return;
+    try {
+      await updateDocument(doc.id, { title: title.trim() });
+      loadAll();
+    } catch (err) {
+      toast((err as Error).message, "error");
+    }
+  };
+
+  const handleImportUrl = async () => {
+    const url = window.prompt("Paste a public document URL");
+    if (!url || !url.trim()) return;
+    try {
+      await importDocumentFromUrl(url.trim(), collFilter !== "all" ? collFilter : null);
+      toast("Import started", "success");
+      loadAll();
+    } catch (err) {
+      toast((err as Error).message, "error");
+    }
+  };
+
+  const handleZip = async () => {
+    if (selectedIds.length === 0) return;
+    try {
+      await downloadDocumentsZip(selectedIds);
+      toast("ZIP download started", "success");
+    } catch (err) {
+      toast((err as Error).message, "error");
+    }
+  };
 
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -222,6 +280,12 @@ function LibraryInner() {
             </button>
           </div>
           <button
+            onClick={() => void handleImportUrl()}
+            className="ios-btn-secondary inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-[13px]"
+          >
+            Import URL
+          </button>
+          <button
             onClick={() => setUploadOpen(true)}
             className="ios-btn-primary inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-[13px]"
           >
@@ -315,6 +379,18 @@ function LibraryInner() {
                     {doc.page_count} pages · {doc.collection_name || "General"}
                   </p>
                   <StatusBadge status={doc.status} isScanned={doc.is_scanned} />
+                  {doc.requires_password ? (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleUnlock(doc);
+                      }}
+                      className="rounded-full bg-[var(--warning-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--warning)]"
+                    >
+                      Unlock PDF
+                    </button>
+                  ) : null}
                   <p className="text-[11px] text-[var(--text-tertiary)] tabular-nums">
                     Indexed · {doc.chunk_count || 0} chunks · {formatBytes(doc.size_bytes)}
                   </p>
@@ -341,6 +417,18 @@ function LibraryInner() {
                   <p className="text-[12px] text-[var(--text-tertiary)] tabular-nums">{doc.page_count} pages · {formatBytes(doc.size_bytes)}</p>
                 </div>
                 <StatusBadge status={doc.status} isScanned={doc.is_scanned} />
+                {doc.requires_password ? (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handleUnlock(doc);
+                    }}
+                    className="rounded-full bg-[var(--warning-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--warning)]"
+                  >
+                    Unlock
+                  </button>
+                ) : null}
               </div>
             );
           })}
@@ -378,6 +466,12 @@ function LibraryInner() {
             </button>
             <button disabled={busyAction} onClick={() => handleCreateQuiz(selectedIds)} className="rounded-full bg-[var(--bg-secondary)] px-4 py-1.5 text-[12.5px] font-semibold border border-[var(--separator)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]">
               Quiz
+            </button>
+            <button disabled={busyAction} onClick={() => void handleZip()} className="rounded-full bg-[var(--bg-secondary)] px-4 py-1.5 text-[12.5px] font-semibold border border-[var(--separator)]">
+              ZIP
+            </button>
+            <button disabled={busyAction} onClick={() => { const doc = docs.find((d) => selectedIds.includes(d.id)); if (doc) void handleRename(doc); }} className="rounded-full bg-[var(--bg-secondary)] px-4 py-1.5 text-[12.5px] font-semibold border border-[var(--separator)] disabled:opacity-40" hidden={selectedIds.length !== 1}>
+              Rename
             </button>
             <button disabled={busyAction} onClick={handleBatchDelete} className="rounded-full bg-[var(--danger-soft)] px-4 py-1.5 text-[12.5px] font-semibold text-[var(--danger)]">
               Delete

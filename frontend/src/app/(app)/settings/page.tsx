@@ -6,16 +6,24 @@ import { ChevronRight } from "lucide-react";
 import { useAuth, useTheme, useToast } from "@/components/providers";
 import { SegmentedControl, ToggleSwitch } from "@/components/ui/primitives";
 import {
+  changePassword,
   deleteAccount,
+  downloadAccountExport,
   listSessions,
+  mfaDisable,
+  mfaEnable,
+  mfaSetup,
+  mfaStatus,
+  requestEmailVerification,
   revokeSession as revokeSessionApi,
   updatePreferences,
+  updateProfile,
 } from "@/lib/backend";
 import type { SessionInfo, User } from "@/lib/types";
 import { formatRelativeTime, getInitials } from "@/lib/utils";
 
 export default function SettingsPage() {
-  const { user, system, setUser, logout } = useAuth();
+  const { user, system, setUser, refreshUser, logout } = useAuth();
   const { theme, setTheme } = useTheme();
   const { toast } = useToast();
   const router = useRouter();
@@ -24,15 +32,30 @@ export default function SettingsPage() {
   const [inlineCitations, setInlineCitations] = useState(user?.preferences?.inline_citations ?? true);
   const [topK, setTopK] = useState(user?.preferences?.top_k ?? 6);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
+  const [currentPw, setCurrentPw] = useState("");
+  const [newPw, setNewPw] = useState("");
+  const [confirmPw, setConfirmPw] = useState("");
+  const [pwError, setPwError] = useState<string | null>(null);
+  const [pwBusy, setPwBusy] = useState(false);
+  const [displayName, setDisplayName] = useState(user?.full_name || "");
+  const [nameBusy, setNameBusy] = useState(false);
+  const [mfaEnabled, setMfaEnabled] = useState(false);
+  const [mfaPending, setMfaPending] = useState<{ secret: string; otpauth_url: string; recovery_codes: string[] } | null>(null);
+  const [mfaCode, setMfaCode] = useState("");
+  const [mfaBusy, setMfaBusy] = useState(false);
 
   useEffect(() => {
     if (user) {
       setStrictGrounding(user.preferences?.strict_grounding ?? true);
       setInlineCitations(user.preferences?.inline_citations ?? true);
       setTopK(user.preferences?.top_k ?? 6);
+      setDisplayName(user.full_name);
     }
     listSessions()
       .then((items) => setSessions(items))
+      .catch(() => {});
+    mfaStatus()
+      .then((data) => setMfaEnabled(Boolean(data.enabled)))
       .catch(() => {});
   }, [user]);
 
@@ -68,6 +91,104 @@ export default function SettingsPage() {
       router.replace("/login");
     } catch (err) {
       toast((err as Error).message, "error");
+    }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (pwBusy) return;
+    if (!currentPw) {
+      setPwError("Enter your current password.");
+      return;
+    }
+    if (newPw.length < 8 || !/[A-Za-z]/.test(newPw) || !/\d/.test(newPw)) {
+      setPwError("Use at least 8 characters, including a letter and a number.");
+      return;
+    }
+    if (newPw !== confirmPw) {
+      setPwError("The new passwords do not match.");
+      return;
+    }
+    setPwBusy(true);
+    setPwError(null);
+    try {
+      await changePassword(currentPw, newPw);
+      setCurrentPw("");
+      setNewPw("");
+      setConfirmPw("");
+      await refreshUser();
+      toast("Password updated", "success");
+    } catch (err) {
+      setPwError((err as Error).message || "Could not update password.");
+    } finally {
+      setPwBusy(false);
+    }
+  };
+
+  const handleSaveName = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (nameBusy || displayName.trim().length < 2) return;
+    setNameBusy(true);
+    try {
+      const updated = await updateProfile(displayName.trim());
+      setUser(updated);
+      toast("Profile updated", "success");
+    } catch (err) {
+      toast((err as Error).message, "error");
+    } finally {
+      setNameBusy(false);
+    }
+  };
+
+  const handleVerifyRequest = async () => {
+    try {
+      const res = await requestEmailVerification();
+      toast(res.message || "Verification email sent", "success");
+    } catch (err) {
+      toast((err as Error).message, "error");
+    }
+  };
+
+  const handleMfaSetup = async () => {
+    setMfaBusy(true);
+    try {
+      const data = await mfaSetup();
+      setMfaPending(data);
+    } catch (err) {
+      toast((err as Error).message, "error");
+    } finally {
+      setMfaBusy(false);
+    }
+  };
+
+  const handleMfaEnable = async () => {
+    if (!mfaCode.trim()) return;
+    setMfaBusy(true);
+    try {
+      await mfaEnable(mfaCode.trim());
+      setMfaEnabled(true);
+      setMfaPending(null);
+      setMfaCode("");
+      toast("Two-factor authentication enabled", "success");
+    } catch (err) {
+      toast((err as Error).message, "error");
+    } finally {
+      setMfaBusy(false);
+    }
+  };
+
+  const handleMfaDisable = async () => {
+    const code = window.prompt("Enter an authenticator code or password to disable 2FA") || "";
+    if (!code) return;
+    setMfaBusy(true);
+    try {
+      await mfaDisable(/^\d{6}$/.test(code.trim()) ? { code: code.trim() } : { password: code });
+      setMfaEnabled(false);
+      toast("Two-factor authentication disabled", "info");
+    } catch (err) {
+      toast((err as Error).message, "error");
+    } finally {
+      setMfaBusy(false);
     }
   };
 
@@ -188,6 +309,85 @@ export default function SettingsPage() {
                   {user?.auth_provider === "google" ? "Google OAuth 2.0" : "Email & Password"}
                 </span>
               </div>
+            </div>
+          </section>
+
+          {user?.force_password_reset ? (
+            <div className="rounded-2xl border border-[var(--warning)]/30 bg-[var(--warning-soft)] px-4 py-3 text-[12.5px] font-medium text-[var(--warning)]">
+              Your administrator requires a password change before you can continue using the workspace.
+            </div>
+          ) : null}
+
+          <form onSubmit={handleSaveName} className="ios-card space-y-2.5 p-4">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-tertiary)]">Profile</p>
+            <div className="flex gap-2">
+              <input value={displayName} onChange={(e) => setDisplayName(e.target.value)} className="ios-input flex-1 min-w-0 px-3 py-2 text-[13.5px]" placeholder="Display name" />
+              <button type="submit" disabled={nameBusy} className="ios-btn-secondary rounded-full px-3.5 py-2 text-[12.5px] font-semibold">Save</button>
+            </div>
+            <div className="flex flex-wrap gap-2 pt-1">
+              {!user?.email_verified ? (
+                <button type="button" onClick={() => void handleVerifyRequest()} className="rounded-full bg-[var(--accent-soft)] px-3 py-1.5 text-[11.5px] font-semibold text-[var(--accent)]">Resend verification email</button>
+              ) : null}
+              <button type="button" onClick={() => void downloadAccountExport()} className="rounded-full bg-[var(--bg-secondary)] px-3 py-1.5 text-[11.5px] font-semibold text-[var(--text-secondary)]">Export my data</button>
+            </div>
+          </form>
+
+          <section className="space-y-2">
+            <p className="px-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-tertiary)]">
+              Change Password
+            </p>
+            <form onSubmit={handleChangePassword} className="ios-card space-y-3 p-4">
+              <input
+                type="password"
+                value={currentPw}
+                onChange={(e) => setCurrentPw(e.target.value)}
+                placeholder="Current password"
+                className="ios-input w-full px-3.5 py-2.5 text-[14px]"
+              />
+              <input
+                type="password"
+                value={newPw}
+                onChange={(e) => setNewPw(e.target.value)}
+                placeholder="New password"
+                className="ios-input w-full px-3.5 py-2.5 text-[14px]"
+              />
+              <input
+                type="password"
+                value={confirmPw}
+                onChange={(e) => setConfirmPw(e.target.value)}
+                placeholder="Confirm new password"
+                className="ios-input w-full px-3.5 py-2.5 text-[14px]"
+              />
+              {pwError && <p className="text-[12.5px] font-medium text-[var(--danger)]">{pwError}</p>}
+              <button type="submit" disabled={pwBusy} className="ios-btn-primary w-full rounded-full py-2.5 text-[13.5px]">
+                {pwBusy ? "Updating…" : "Update Password"}
+              </button>
+            </form>
+          </section>
+
+          <section className="space-y-2">
+            <p className="px-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-tertiary)]">
+              Two-Factor Authentication
+            </p>
+            <div className="ios-card space-y-3 p-4">
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-[13.5px] font-semibold">{mfaEnabled ? "Enabled" : mfaPending ? "Finish setup" : "Disabled"}</p>
+                {mfaEnabled ? (
+                  <button onClick={() => void handleMfaDisable()} disabled={mfaBusy} className="rounded-full bg-[var(--danger-soft)] px-3 py-1.5 text-[11.5px] font-semibold text-[var(--danger)]">Disable</button>
+                ) : !mfaPending ? (
+                  <button onClick={() => void handleMfaSetup()} disabled={mfaBusy} className="ios-btn-secondary rounded-full px-3 py-1.5 text-[11.5px] font-semibold">Set up 2FA</button>
+                ) : null}
+              </div>
+              {mfaPending ? (
+                <>
+                  <p className="break-all rounded-xl bg-[var(--bg-secondary)] px-3 py-2 text-[11.5px] font-mono">Secret: {mfaPending.secret}</p>
+                  <p className="break-all text-[11.5px] text-[var(--text-secondary)]">Recovery codes: {mfaPending.recovery_codes.join(", ")}</p>
+                  <div className="flex gap-2">
+                    <input value={mfaCode} onChange={(e) => setMfaCode(e.target.value)} placeholder="6-digit code" className="ios-input flex-1 min-w-0 px-3 py-2 text-[13px]" />
+                    <button onClick={() => void handleMfaEnable()} disabled={mfaBusy} className="ios-btn-primary rounded-full px-3.5 py-2 text-[12px]">Verify & Enable</button>
+                  </div>
+                </>
+              ) : null}
             </div>
           </section>
 

@@ -59,7 +59,9 @@ Terminate TLS at nginx/Caddy/Traefik in front of `web`, and optionally expose on
 
 - Set `COOKIE_SECURE=true`
 - Set `CORS_ORIGINS` to the exact public origin
-- Point `FRONTEND_URL` at the public https origin
+- Set `FRONTEND_URL` at the public https origin
+- Set `TRUST_PROXY_HEADERS=true` only when a trusted reverse proxy sets `X-Forwarded-For`
+- Optional Firebase Authentication scaffold: see `docs/FIREBASE_AUTH_SETUP.md`
 - If the API is exposed directly, route `/api/*` to `http://api:8000/*` or configure `API_PROXY_TARGET`
 
 ### Backups

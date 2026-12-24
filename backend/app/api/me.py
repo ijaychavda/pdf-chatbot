@@ -298,6 +298,45 @@ def export_account(db: Session = Depends(get_db), user: User = Depends(get_curre
     )
 
 
+@router.get("/activities")
+def list_activities(db: Session = Depends(get_db), user: User = Depends(get_current_user)) -> dict:
+    """Recent workspace events for the notification/activity feed."""
+    from app.models import Document as DocModel
+
+    items: list[dict] = []
+    for doc in db.scalars(
+        select(DocModel).where(DocModel.user_id == user.id).order_by(DocModel.updated_at.desc()).limit(8)
+    ).all():
+        status_tone = "success" if doc.status == "ready" else "error" if doc.status == "failed" else "info"
+        items.append(
+            {
+                "id": f"doc-{doc.id}",
+                "kind": "document",
+                "title": doc.title,
+                "detail": "Ready for chat" if doc.status == "ready" else (doc.error_message or doc.status),
+                "status": status_tone,
+                "is_read": True,
+                "created_at": iso(doc.updated_at or doc.created_at),
+            }
+        )
+    for note in db.scalars(
+        select(SavedNote).where(SavedNote.user_id == user.id).order_by(SavedNote.created_at.desc()).limit(4)
+    ).all():
+        items.append(
+            {
+                "id": f"note-{note.id}",
+                "kind": "note",
+                "title": note.title or "Saved answer",
+                "detail": "Saved to bookmarks",
+                "status": "success",
+                "is_read": True,
+                "created_at": iso(note.created_at),
+            }
+        )
+    items.sort(key=lambda item: item["created_at"] or "", reverse=True)
+    return {"items": items[:10]}
+
+
 @router.delete("")
 def delete_account(
     payload: DeleteAccountRequest,

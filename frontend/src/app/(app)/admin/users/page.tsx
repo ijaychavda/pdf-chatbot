@@ -5,7 +5,7 @@ import { Search } from "lucide-react";
 import { useToast } from "@/components/providers";
 import { ModalSheet } from "@/components/ui/primitives";
 import { listAdminUsers, revokeAdminUserSessions, updateAdminUser } from "@/lib/backend";
-import type { AdminUserRow } from "@/lib/types";
+import type { AdminUserRow, UserRole } from "@/lib/types";
 import { cn, formatBytes, getInitials } from "@/lib/utils";
 
 const AVATAR_BG = ["#5856D6", "#007AFF", "#FF3B30", "#34C759", "#FF9500"];
@@ -17,7 +17,7 @@ export default function AdminUsersPage() {
   const [filterBy, setFilterBy] = useState("all");
   const [editUser, setEditUser] = useState<AdminUserRow | null>(null);
   const [quotaMb, setQuotaMb] = useState(500);
-  const [role, setRole] = useState<"user" | "admin">("user");
+  const [role, setRole] = useState<UserRole>("user");
 
   const load = useCallback(async () => {
     try {
@@ -170,6 +170,9 @@ export default function AdminUsersPage() {
                     )}>
                       {u.status === "active" ? "Active" : "Suspended"}
                     </span>
+                    <p className="mt-1 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-tertiary)]">
+                      {u.role.replace("_", " ")}
+                    </p>
                   </td>
                   <td className="px-4 py-3.5 text-right whitespace-nowrap space-x-3 text-[12px] font-semibold">
                     <button
@@ -200,9 +203,11 @@ export default function AdminUsersPage() {
         <form onSubmit={handleSaveUser} className="space-y-4">
           <div>
             <label className="mb-1 block text-[12.5px] font-semibold text-[var(--text-secondary)]">Role</label>
-            <select value={role} onChange={(e) => setRole(e.target.value as "user" | "admin")} className="ios-input w-full px-3.5 py-2.5 text-[14.5px]">
+            <select value={role} onChange={(e) => setRole(e.target.value as UserRole)} className="ios-input w-full px-3.5 py-2.5 text-[14.5px]">
               <option value="user">User</option>
+              <option value="moderator">Moderator</option>
               <option value="admin">Admin</option>
+              <option value="super_admin">Super Admin</option>
             </select>
           </div>
           <div>

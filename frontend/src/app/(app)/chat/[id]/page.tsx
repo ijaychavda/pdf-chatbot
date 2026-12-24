@@ -29,6 +29,7 @@ import { ModalSheet, SegmentedControl } from "@/components/ui/primitives";
 import { apiFetch, streamChatMessage } from "@/lib/api";
 import {
   createSavedNote,
+  createShareLink,
   downloadConversationExport,
   getConversationDetail,
   listDocuments,
@@ -144,29 +145,35 @@ export default function ChatWorkspacePage() {
     setMobileTab("pdf");
   };
 
-  const handleSend = async (customText?: string, customMode?: typeof mode) => {
-    const text = (customText ?? input).trim();
-    if (!text || streaming || !conv) return;
+  const handleSend = async (customText?: string, customMode?: typeof mode, regenerate = false) => {
+    const text = regenerate ? "" : (customText ?? input).trim();
+    if ((!text && !regenerate) || streaming || !conv) return;
     const useMode = customMode ?? mode;
 
-    setInput("");
+    if (!regenerate) setInput("");
     setStreaming(true);
     setStreamingText("");
     setStreamingSources([]);
 
-    const tempUserMsg: ChatMessage = {
-      id: `temp-u-${Date.now()}`,
-      role: "user",
-      content: text,
-      mode: useMode,
-      followups: [],
-      citations: [],
-      created_at: new Date().toISOString(),
-    };
+    const tempUserMsg: ChatMessage | null = regenerate
+      ? null
+      : {
+          id: `temp-u-${Date.now()}`,
+          role: "user",
+          content: text,
+          mode: useMode,
+          followups: [],
+          citations: [],
+          created_at: new Date().toISOString(),
+        };
 
-    setConv((prev) =>
-      prev ? { ...prev, messages: [...prev.messages, tempUserMsg] } : prev,
-    );
+    setConv((prev) => {
+      if (!prev) return prev;
+      if (tempUserMsg) return { ...prev, messages: [...prev.messages, tempUserMsg] };
+      const messages = [...prev.messages];
+      if (messages.length && messages[messages.length - 1].role === "assistant") messages.pop();
+      return { ...prev, messages };
+    });
 
     const controller = new AbortController();
     abortRef.current = controller;
@@ -179,6 +186,7 @@ export default function ChatWorkspacePage() {
         useMode,
         {
           onUserSaved: (data) => {
+            if (!tempUserMsg) return;
             setConv((prev) =>
               prev
                 ? {
@@ -230,12 +238,7 @@ export default function ChatWorkspacePage() {
                 ? {
                     ...prev,
                     title: data.title || prev.title,
-                    messages: [
-                      ...prev.messages.map((m) =>
-                        m.id === tempUserMsg.id ? { ...m, id: m.id.startsWith("temp-") ? m.id : m.id } : m,
-                      ),
-                      assistantMsg,
-                    ],
+                    messages: [...prev.messages, assistantMsg],
                   }
                 : prev,
             );
@@ -247,6 +250,7 @@ export default function ChatWorkspacePage() {
           },
         },
         controller.signal,
+        regenerate,
       );
     } catch (err) {
       if ((err as Error).name !== "AbortError") {
@@ -255,6 +259,27 @@ export default function ChatWorkspacePage() {
     } finally {
       setStreaming(false);
       abortRef.current = null;
+    }
+  };
+
+  const handleShareConversation = async () => {
+    if (!conv) return;
+    const password = window.prompt("Optional share password (leave empty for none)") || undefined;
+    try {
+      const res = await createShareLink({
+        resource_type: "conversation",
+        resource_id: conv.id,
+        password: password || null,
+      });
+      const url = `${window.location.origin}/share/${String(res.share.token || "")}`;
+      try {
+        await navigator.clipboard.writeText(url);
+        toast("Share link copied", "success");
+      } catch {
+        window.prompt("Copy share link", url);
+      }
+    } catch (err) {
+      toast((err as Error).message, "error");
     }
   };
 
@@ -381,6 +406,13 @@ export default function ChatWorkspacePage() {
             title={conv.is_pinned ? "Unpin" : "Pin conversation"}
           >
             <Pin className="h-3.5 w-3.5" />
+          </button>
+          <button
+            onClick={() => void handleShareConversation()}
+            className="flex h-8.5 w-8.5 items-center justify-center rounded-full bg-[var(--bg-secondary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            title="Share chat"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
           </button>
           <button
             onClick={() => setExportOpen(true)}
@@ -565,6 +597,14 @@ export default function ChatWorkspacePage() {
                         {copiedId === msg.id ? <Check className="h-3.5 w-3.5 text-[var(--success)]" /> : <Copy className="h-3.5 w-3.5" />}
                         Copy
                       </button>
+                      {msg.id === conv.messages[conv.messages.length - 1]?.id && !streaming && (
+                        <button
+                          onClick={() => void handleSend(undefined, undefined, true)}
+                          className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] hover:bg-[var(--bg-surface)] hover:text-[var(--accent)]"
+                        >
+                          Regenerate
+                        </button>
+                      )}
                       <button
                         onClick={() => handleBookmark(msg)}
                         className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] hover:bg-[var(--bg-surface)] hover:text-[var(--accent)]"

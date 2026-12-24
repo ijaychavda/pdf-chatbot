@@ -25,49 +25,61 @@ export function MultiPdfDropzone({
   const [uploading, setUploading] = useState(false);
   const [selectedColl, setSelectedColl] = useState(defaultCollectionId || "");
   const [queue, setQueue] = useState<
-    { name: string; size: number; state: "uploading" | "ready" | "duplicate" | "error"; note?: string }[]
+    {
+      name: string;
+      size: number;
+      state: "uploading" | "processing" | "ready" | "duplicate" | "error";
+      note?: string;
+    }[]
   >([]);
 
   const processFiles = async (fileList: FileList | File[]) => {
     const files = Array.from(fileList);
     if (!files.length) return;
 
-    const pdfs = files.filter(
-      (f) => f.type === "application/pdf" || f.name.toLowerCase().endsWith(".pdf"),
-    );
-    if (pdfs.length === 0) {
-      toast("Please choose one or more PDF files.", "error");
+    const allowedExt = /\.(pdf|docx|pptx|xlsx|txt|md|csv)$/i;
+    const accepted = files.filter((f) => allowedExt.test(f.name));
+    if (accepted.length === 0) {
+      toast("Choose PDF, DOCX, PPTX, XLSX, TXT, MD, or CSV files.", "error");
       return;
     }
 
     setUploading(true);
-    setQueue(pdfs.map((f) => ({ name: f.name, size: f.size, state: "uploading" })));
+    setQueue(accepted.map((f) => ({ name: f.name, size: f.size, state: "uploading" })));
 
     try {
-      const res = await uploadDocuments(pdfs, selectedColl || null);
+      const res = await uploadDocuments(accepted, selectedColl || null);
 
       setQueue(
         res.results.map((r) => {
-          const orig = pdfs.find((f) => f.name === r.file_name);
+          const orig = accepted.find((f) => f.name === r.file_name);
           return {
             name: r.file_name,
             size: orig?.size || 0,
             state:
               r.status === "ready"
                 ? "ready"
-                : r.status === "duplicate"
-                  ? "duplicate"
-                  : "error",
-            note: r.is_scanned
-              ? "Indexed (scanned PDF — OCR suggested)"
-              : r.error || (r.document ? `${r.document.page_count}p · ${r.document.chunk_count} chunks indexed` : undefined),
+                : r.status === "processing"
+                  ? "processing"
+                  : r.status === "duplicate"
+                    ? "duplicate"
+                    : r.error_code === "PASSWORD_REQUIRED"
+                      ? "error"
+                      : "error",
+            note:
+              r.error_code === "PASSWORD_REQUIRED"
+                ? "Password-protected — unlock it from the Library."
+                : r.is_scanned
+                  ? "Indexed (scanned PDF — OCR suggested)"
+                  : r.error ||
+                    (r.document
+                      ? `${r.document.page_count}p · ${r.document.status === "ready" ? `${r.document.chunk_count} chunks indexed` : r.document.status}`
+                      : undefined),
           };
         }),
       );
 
-      const okCount = res.results.filter(
-        (r) => r.status === "ready" || (r.status === "failed" && false),
-      ).length;
+      const okCount = res.results.filter((r) => r.status === "ready" || r.status === "processing").length;
       const dupCount = res.results.filter((r) => r.status === "duplicate").length;
       if (okCount > 0) {
         toast(`Indexed ${okCount} PDF${okCount > 1 ? "s" : ""} for RAG chat`, "success");
@@ -110,7 +122,7 @@ export function MultiPdfDropzone({
         <input
           ref={inputRef}
           type="file"
-          accept="application/pdf,.pdf"
+          accept=".pdf,.docx,.pptx,.xlsx,.txt,.md,.csv,application/pdf"
           multiple
           className="hidden"
           onChange={(e) => e.target.files && processFiles(e.target.files)}
@@ -118,10 +130,10 @@ export function MultiPdfDropzone({
         <div className={cn("flex items-center gap-4", compact ? "flex-row" : "flex-col sm:flex-row")}>
           <div className={cn("min-w-0 flex-1", compact ? "text-left" : "text-center sm:text-left")}>
             <p className="text-[14.5px] font-semibold tracking-tight text-[var(--accent)]">
-              {uploading ? "Extracting, chunking & indexing PDFs..." : "Drop PDFs here to upload several at once"}
+              {uploading ? "Extracting, chunking & indexing files..." : "Drop PDFs or documents here to upload several at once"}
             </p>
             <p className="mt-0.5 text-[12px] text-[var(--text-secondary)]">
-              Up to 10 PDFs at a time · PDF up to 50 MB each
+              PDF, DOCX, PPTX, XLSX, TXT, MD, CSV · up to 10 files at a time
             </p>
           </div>
           {collections.length > 0 && !compact && (
@@ -177,6 +189,7 @@ export function MultiPdfDropzone({
                   {formatBytes(item.size)}
                 </span>
                 {item.state === "uploading" && <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />}
+                {item.state === "processing" && <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />}
                 {item.state === "ready" && <CheckCircle2 className="h-4 w-4 text-[var(--success)]" />}
                 {item.state === "duplicate" && <AlertCircle className="h-4 w-4 text-[var(--warning)]" />}
                 {item.state === "error" && <AlertCircle className="h-4 w-4 text-[var(--danger)]" />}

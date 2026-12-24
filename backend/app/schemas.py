@@ -232,6 +232,12 @@ class OAuthRequest(BaseModel):
     code: str | None = None
 
 
+class FirebaseAuthRequest(BaseModel):
+    id_token: str = Field(min_length=20, max_length=8192)
+    remember: bool = True
+    invite_token: str | None = Field(default=None, max_length=200)
+
+
 # ---------------------------------------------------------------- Admin
 
 
