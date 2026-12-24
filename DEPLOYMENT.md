@@ -76,6 +76,65 @@ Set `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `EMBEDDING_BASE_URL`, `EMBEDDING
 
 For optional neural local embeddings/reranker, install `sentence-transformers` in the API image and set `EMBEDDING_BACKEND=local_model` with `LOCAL_EMBEDDING_MODEL`, or `RERANKER_ENABLED=true` with `RERANKER_MODEL`.
 
+### NVIDIA NIM embeddings and reranker
+
+NIM exposes an OpenAI-compatible `/v1/embeddings` API, so the existing provider embedder can use it. Retrieval-tuned NIM models (for example `nvidia/nv-embedqa-e5-v5`, `nvidia/llama-nemotron-embed-1b-v2`) are asymmetric: documents must be embedded as `passage` and queries as `query`. Set `EMBEDDING_INPUT_TYPE=true` and, for models with a token limit, `EMBEDDING_TRUNCATE=END`:
+
+```dotenv
+EMBEDDING_BASE_URL=https://integrate.api.nvidia.com/v1
+EMBEDDING_API_KEY=nvapi-xxxxxxxxxxxxxxxx
+EMBEDDING_MODEL=nvidia/nv-embedqa-e5-v5
+EMBEDDING_DIM=1024
+EMBEDDING_INPUT_TYPE=true
+EMBEDDING_TRUNCATE=END
+CHUNK_TARGET_TOKENS=350
+```
+
+| Model | Native dim | Max input tokens | Notes |
+| --- | --- | --- | --- |
+| `nvidia/nv-embedqa-e5-v5` | 1024 | 512 | Set `CHUNK_TARGET_TOKENS<=350` or rely on `EMBEDDING_TRUNCATE=END` |
+| `nvidia/llama-nemotron-embed-1b-v2` | 2048 | 8192 | Good fit for default 600-token chunks |
+| `baai/bge-m3` | 1024 | 8192 | Multilingual |
+
+Model IDs depend on the NIM version — list them from `GET <base>/v1/models`. Self-hosted NIM uses `EMBEDDING_BASE_URL=http://<host>:8000/v1` with any non-empty `EMBEDDING_API_KEY`.
+
+Notes:
+- `EMBEDDING_DIM` must match the model's native dimension. Larger model output than `EMBEDDING_DIM` is rejected instead of truncated; smaller output is zero-padded. On PostgreSQL the `document_chunks.embedding` column dimension is fixed at migration time.
+- Changing the embedding model, dimension, input-type or truncate flags changes the provider `model_id` spec, so existing chunks become stale. Open **Admin Console → RAG Engine → Reindex stale documents** (`POST /api/v1/admin/embeddings/reindex-stale`) to re-queue them.
+- To resize an existing PostgreSQL vector column after changing `EMBEDDING_DIM`, run:
+
+  ```bash
+  cd backend
+  .venv/bin/python scripts/reembed_with_new_dimension.py --dimension 1024 --dry-run
+  .venv/bin/python scripts/reembed_with_new_dimension.py --dimension 1024
+  ```
+
+  Then set `EMBEDDING_DIM=1024`, restart the API and click **Reindex stale documents**. SQLite needs no column migration.
+- Use **Test embedding** (Admin → AI & Plans or RAG Engine) to make a real probe call; it reports the native dimension, latency and any mismatch.
+
+Reranking uses the NIM `/v1/ranking` endpoint when `RERANKER_BACKEND=provider`:
+
+```dotenv
+RERANKER_ENABLED=true
+RERANKER_BACKEND=provider
+RERANKER_BASE_URL=https://integrate.api.nvidia.com/v1
+RERANKER_API_KEY=nvapi-xxxxxxxxxxxxxxxx
+RERANKER_MODEL=nvidia/llama-3.2-nv-rerankqa-1b-v2
+```
+
+Set `RERANKER_BASE_URL` to the NIM base (`.../v1`) and the API calls `<base>/v1/ranking`, or pass a full `/ranking` / `/reranking` URL. Reranker failures fall back to the fused order. The API key is stored encrypted if edited at runtime. Hosted NIM receives document text; review your provider data policy before use.
+
+### Retrieval evaluation
+
+`backend/scripts/eval_rag.py` scores retrieval against a golden JSONL dataset in a temporary SQLite database (no production data touched):
+
+```bash
+cd backend
+.venv/bin/python scripts/eval_rag.py --docs ./fixtures/pdfs --dataset ./rag_eval.jsonl --k 5 --min-recall 0.8
+```
+
+Each JSONL line: `{"query": "...", "expected_document": "file.pdf", "expected_keywords": ["..."], "should_refuse": false}` (or `{"query": "...", "should_refuse": true}`). It prints Recall@k, MRR, nDCG@k and refusal accuracy, plus a per-query breakdown.
+
 ## Manual / bare-metal
 
 ```bash

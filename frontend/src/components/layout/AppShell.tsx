@@ -59,6 +59,7 @@ const ADMIN_NAV = [
   { href: "/admin/content", label: "Content", icon: Files, exact: false },
   { href: "/admin/jobs", label: "Jobs", icon: Clock, exact: false },
   { href: "/admin/ai", label: "AI & Plans", icon: BrainCircuit, exact: false },
+  { href: "/admin/rag", label: "RAG Playground", icon: Search, exact: false },
   { href: "/admin/security", label: "Security", icon: Shield, exact: false },
   { href: "/admin/system", label: "RAG Engine & Audit", icon: Cpu, exact: false },
 ];

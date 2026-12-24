@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { useToast } from "@/components/providers";
-import { getAdminSystem, listFeatureFlags, setFeatureFlag, updateAdminSystem } from "@/lib/backend";
+import { getAdminSystem, listFeatureFlags, reindexStaleEmbeddings, setFeatureFlag, testProvider, updateAdminSystem } from "@/lib/backend";
 import type { AdminSystemData } from "@/lib/types";
 import { cn, formatRelativeTime } from "@/lib/utils";
 
@@ -21,6 +21,8 @@ export default function AdminSystemPage() {
   const [maxPages, setMaxPages] = useState(500);
   const [quotaMb, setQuotaMb] = useState(500);
   const [compareEnabled, setCompareEnabled] = useState(false);
+  const [embeddingTest, setEmbeddingTest] = useState("");
+  const [reindexBusy, setReindexBusy] = useState(false);
 
   useEffect(() => {
     getAdminSystem()
@@ -47,6 +49,37 @@ export default function AdminSystemPage() {
       toast(next ? "Document comparison enabled" : "Document comparison disabled", "success");
     } catch (err) {
       toast((err as Error).message, "error");
+    }
+  };
+
+  const handleEmbeddingTest = async () => {
+    try {
+      const res = await testProvider("embedding");
+      const parts = [
+        res.message ? String(res.message) : "",
+        res.model ? `model ${String(res.model)}` : "",
+        res.native_dimension ? `${String(res.native_dimension)} dims` : "",
+        res.latency_ms !== undefined && res.latency_ms !== null ? `${String(res.latency_ms)} ms` : "",
+      ].filter(Boolean);
+      setEmbeddingTest(`${res.ok ? "OK" : "Failed"}${parts.length ? `: ${parts.join(" · ")}` : ""}`);
+      toast(res.ok ? "Embedding provider responded" : "Embedding provider test failed", res.ok ? "success" : "error");
+    } catch (err) {
+      setEmbeddingTest(`Failed: ${(err as Error).message}`);
+      toast((err as Error).message, "error");
+    }
+  };
+
+  const handleReindexStale = async () => {
+    setReindexBusy(true);
+    try {
+      const res = await reindexStaleEmbeddings();
+      toast(`Queued ${res.queued} document(s) for reindex${res.skipped ? ` (${res.skipped} skipped)` : ""}`, "success");
+      const fresh = await getAdminSystem().catch(() => null);
+      if (fresh) setData(fresh);
+    } catch (err) {
+      toast((err as Error).message, "error");
+    } finally {
+      setReindexBusy(false);
     }
   };
 
@@ -104,16 +137,76 @@ export default function AdminSystemPage() {
             <p className="px-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-tertiary)]">
               Embedding Engine
             </p>
-            <div className="ios-card flex items-center justify-between gap-3 px-4 py-4">
-              <div>
-                <p className="text-[14.5px] font-semibold">TF-IDF + FTS5 BM25 RRF</p>
-                <p className="mt-0.5 text-[12px] text-[var(--text-tertiary)]">
-                  Reciprocal Rank Fusion (k=60). Set sentence-transformers in .env for neural vectors.
-                </p>
-              </div>
-              <span className="rounded-full bg-[var(--success-soft)] px-3 py-0.5 text-[11.5px] font-semibold text-[var(--success)]">
-                Running
-              </span>
+            <div className="ios-card space-y-3 p-4">
+              {(() => {
+                const emb = data?.embedding_status;
+                const staleDocs = emb?.stale_documents ?? 0;
+                const staleChunks = emb?.stale_chunks ?? 0;
+                const modeLabel = emb?.mode === "provider" ? "Provider" : "Local";
+                const details = emb
+                  ? [
+                      modeLabel,
+                      emb.configured_dimension ? `${emb.configured_dimension}-dim` : "",
+                      emb.input_type_enabled ? "query/passage" : "",
+                      emb.truncate ? `truncate ${emb.truncate}` : "",
+                      emb.stored_dimension && emb.configured_dimension && emb.stored_dimension !== emb.configured_dimension
+                        ? `DB column vector(${emb.stored_dimension})`
+                        : "",
+                    ].filter(Boolean).join(" · ")
+                  : "Configure EMBEDDING_BASE_URL, EMBEDDING_API_KEY and EMBEDDING_MODEL to switch from the local hash embedder.";
+                return (
+                  <>
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="break-all text-[14.5px] font-semibold">
+                          {emb?.active_model || data?.embedding_backend || "Local hash embedder"}
+                        </p>
+                        <p className="mt-0.5 text-[12px] text-[var(--text-tertiary)]">{details}</p>
+                        <p className={`mt-1 text-[12px] ${staleDocs > 0 ? "text-[var(--warning)]" : "text-[var(--text-tertiary)]"}`}>
+                          {staleDocs > 0
+                            ? `${staleDocs} document(s) need reindex · ${staleChunks} stale chunk(s)`
+                            : "All indexed vectors match the active embedding model."}
+                        </p>
+                        {data?.reranker_status?.enabled ? (
+                          <p className="mt-1 text-[12px] text-[var(--text-tertiary)]">
+                            Reranker: {data.reranker_status.backend} · {data.reranker_status.model || "default"}
+                          </p>
+                        ) : null}
+                      </div>
+                      <span
+                        className={cn(
+                          "shrink-0 rounded-full px-3 py-0.5 text-[11.5px] font-semibold",
+                          staleDocs > 0
+                            ? "bg-[var(--warning-soft)] text-[var(--warning)]"
+                            : "bg-[var(--success-soft)] text-[var(--success)]",
+                        )}
+                      >
+                        {staleDocs > 0 ? "Reindex needed" : "Current"}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleEmbeddingTest()}
+                        className="ios-btn-secondary rounded-full px-3.5 py-1.5 text-[12px] font-semibold"
+                      >
+                        Test embedding
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleReindexStale()}
+                        disabled={reindexBusy}
+                        className="ios-btn-primary rounded-full px-3.5 py-1.5 text-[12px] font-semibold disabled:opacity-50"
+                      >
+                        {reindexBusy ? "Queueing…" : "Reindex stale documents"}
+                      </button>
+                    </div>
+                    {embeddingTest ? (
+                      <p className="text-[12px] text-[var(--text-secondary)]">{embeddingTest}</p>
+                    ) : null}
+                  </>
+                );
+              })()}
             </div>
           </section>
 
@@ -169,21 +262,21 @@ export default function AdminSystemPage() {
                   <span>Max file size</span>
                   <span className="text-[var(--accent)] tabular-nums">{maxMb} MB</span>
                 </div>
-                <input type="range" min={10} max={200} step={10} value={maxMb} onChange={(e) => setMaxMb(Number(e.target.value))} onMouseUp={() => handleSave()} className="mt-2 w-full accent-[#007AFF]" />
+                <input type="range" min={10} max={200} step={10} value={maxMb} onChange={(e) => setMaxMb(Number(e.target.value))} className="mt-2 w-full accent-[#007AFF]" />
               </div>
               <div>
                 <div className="flex justify-between text-[13.5px] font-semibold">
                   <span>Max pages per PDF</span>
                   <span className="text-[var(--accent)] tabular-nums">{maxPages} pages</span>
                 </div>
-                <input type="range" min={50} max={1000} step={50} value={maxPages} onChange={(e) => setMaxPages(Number(e.target.value))} onMouseUp={() => handleSave()} className="mt-2 w-full accent-[#007AFF]" />
+                <input type="range" min={50} max={1000} step={50} value={maxPages} onChange={(e) => setMaxPages(Number(e.target.value))} className="mt-2 w-full accent-[#007AFF]" />
               </div>
               <div>
                 <div className="flex justify-between text-[13.5px] font-semibold">
                   <span>Storage per user</span>
                   <span className="text-[var(--accent)] tabular-nums">{quotaMb} MB</span>
                 </div>
-                <input type="range" min={100} max={2000} step={50} value={quotaMb} onChange={(e) => setQuotaMb(Number(e.target.value))} onMouseUp={() => handleSave()} className="mt-2 w-full accent-[#007AFF]" />
+                <input type="range" min={100} max={2000} step={50} value={quotaMb} onChange={(e) => setQuotaMb(Number(e.target.value))} className="mt-2 w-full accent-[#007AFF]" />
               </div>
               <button onClick={() => handleSave()} className="ios-btn-primary rounded-full px-4 py-1.5 text-[12.5px]">
                 Save Limits
