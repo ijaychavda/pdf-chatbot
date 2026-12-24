@@ -52,6 +52,7 @@ from app.models import (
 )
 from app.schemas import (
     ForgotPasswordRequest,
+    FirebaseAuthRequest,
     LoginRequest,
     OAuthRequest,
     Preferences,
@@ -61,7 +62,7 @@ from app.schemas import (
 )
 from app.serializers import storage_used_bytes, user_out
 from app.services.email import send_password_reset_email, send_verification_email
-from app.services.mfa import consume_recovery_code, verify_totp
+from app.services.mfa import consume_recovery_code, verify_totp, verify_totp_step
 from app.services.runtime_config import decrypt_secret, get_setting
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -270,7 +271,11 @@ def login(
             )
         verified = False
         if payload.mfa_code:
-            verified = verify_totp(decrypt_secret(mfa.secret_encrypted), payload.mfa_code)
+            step = verify_totp_step(decrypt_secret(mfa.secret_encrypted), payload.mfa_code)
+            if step is not None and (mfa.last_totp_step is None or step > mfa.last_totp_step):
+                mfa.last_totp_step = step
+                mfa.updated_at = utcnow()
+                verified = True
         elif payload.recovery_code:
             verified, remaining = consume_recovery_code(mfa.recovery_codes_hashed or [], payload.recovery_code)
             if verified:
@@ -684,6 +689,127 @@ def oauth(provider: str, payload: OAuthRequest, request: Request, response: Resp
     if provider == "google":
         return _google_initiate(request, response, db, settings)
     raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unknown sign-in provider.")
+
+
+@router.post("/firebase")
+def firebase_login(
+    payload: FirebaseAuthRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Sign in or register using a Firebase Authentication ID token."""
+    enforce_rate_limit(request, "auth:firebase", 30, 900)
+    from app.services.firebase_auth import (
+        FirebaseNotConfigured,
+        FirebaseTokenError,
+        verify_firebase_id_token,
+    )
+
+    settings = get_settings()
+    try:
+        claims = verify_firebase_id_token(payload.id_token)
+    except FirebaseNotConfigured as exc:
+        raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail=str(exc)) from exc
+    except FirebaseTokenError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+
+    email = _normalize_email(str(claims.get("email") or ""))
+    if not email:
+        raise HTTPException(status_code=400, detail="Firebase did not return an email address.")
+    if claims.get("email_verified") is False:
+        raise HTTPException(status_code=400, detail="Firebase did not confirm this email address.")
+
+    user = db.scalar(select(User).where(User.email == email))
+    invite: WorkspaceInvite | None = None
+    if user is None:
+        invite_only = bool(get_setting(db, "invite_only", settings.invite_only))
+        if invite_only or payload.invite_token:
+            if not payload.invite_token:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Registration is invite-only. Ask an administrator for an invite link.",
+                )
+            invite = db.scalar(
+                select(WorkspaceInvite).where(WorkspaceInvite.token_hash == hash_token(payload.invite_token))
+            )
+            now = utcnow()
+            if (
+                invite is None
+                or invite.accepted_at is not None
+                or (invite.expires_at is not None and invite.expires_at <= now)
+            ):
+                raise HTTPException(status_code=400, detail="This invite link is invalid or has expired.")
+            if invite.email.lower() != email:
+                raise HTTPException(status_code=400, detail="This invite was sent to a different email address.")
+        if not bool(get_setting(db, "signup_open", settings.signup_open)):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Sign up is currently closed. Ask an administrator for an invite.",
+            )
+        if bool(get_setting(db, "maintenance_mode", settings.maintenance_mode)):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="The service is temporarily under maintenance. Please try again shortly.",
+            )
+        full_name = str(claims.get("name") or email).strip()[:160] or email
+        user = User(
+            email=email,
+            password_hash=None,
+            full_name=full_name,
+            avatar_url=claims.get("picture"),
+            email_verified=True,
+            preferences={**Preferences().model_dump(), "oauth_provider": "firebase"},
+            storage_quota_b=settings.default_storage_quota_bytes,
+        )
+        db.add(user)
+        db.flush()
+        if invite is not None:
+            invite.accepted_at = utcnow()
+            exists = db.get(WorkspaceMember, {"workspace_id": invite.workspace_id, "user_id": user.id})
+            if exists is None:
+                db.add(WorkspaceMember(workspace_id=invite.workspace_id, user_id=user.id, role=invite.role))
+    else:
+        if (getattr(user, "status", "active") or "active") != "active":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=account_status_detail(user.status),
+            )
+        if user.password_hash and not user.email_verified:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="An account with this email already exists. Verify your email or sign in with your password.",
+            )
+        mfa = db.get(UserMfa, user.id)
+        enforced = {
+            r.strip()
+            for r in str(get_setting(db, "enforce_mfa_roles", settings.enforce_mfa_roles) or "").split(",")
+            if r.strip()
+        }
+        if (mfa is not None and mfa.enabled) or (
+            enforced and ((user.role or "user") in enforced or "*" in enforced)
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Two-factor authentication is required for this account. Sign in with your email and password instead.",
+            )
+        if claims.get("name"):
+            user.full_name = str(claims.get("name"))[:160]
+        if claims.get("picture"):
+            user.avatar_url = str(claims.get("picture"))
+        prefs = dict(user.preferences or {})
+        prefs["oauth_provider"] = "firebase"
+        user.preferences = prefs
+        user.updated_at = utcnow()
+
+    return _auth_response(
+        db,
+        user,
+        request,
+        response,
+        remember=payload.remember,
+        label="Firebase",
+    )
 
 
 def _google_configured(settings: Any) -> bool:

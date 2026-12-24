@@ -8,7 +8,7 @@ import { Check, Copy, Loader2 } from "lucide-react";
 import { useAuth, useToast } from "@/components/providers";
 import { BrandMark, ModalSheet } from "@/components/ui/primitives";
 import { apiFetch } from "@/lib/api";
-import { getGoogleAuthInfo, normalizeUser, startGoogleOAuth } from "@/lib/backend";
+import { acceptWorkspaceInvite, firebaseLogin, getGoogleAuthInfo, normalizeUser, startGoogleOAuth } from "@/lib/backend";
 import type { User } from "@/lib/types";
 
 function GoogleLogo() {
@@ -50,9 +50,20 @@ function LoginFormInner() {
   } | null>(null);
   const [googleSheet, setGoogleSheet] = useState(false);
   const [copiedUri, setCopiedUri] = useState(false);
+  const [mfaRequired, setMfaRequired] = useState(false);
+  const [mfaCode, setMfaCode] = useState("");
+  const [useRecovery, setUseRecovery] = useState(false);
+  const [firebaseBusy, setFirebaseBusy] = useState(false);
+  const [firebaseConfigured, setFirebaseConfigured] = useState(false);
 
   useEffect(() => {
-    if (!loading && user) router.replace("/dashboard");
+    import("@/lib/firebase").then((mod) => setFirebaseConfigured(mod.isFirebaseConfigured())).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!loading && user) {
+      router.replace(user.force_password_reset ? "/settings" : "/dashboard");
+    }
   }, [user, loading, router]);
 
   useEffect(() => {
@@ -73,15 +84,40 @@ function LoginFormInner() {
     try {
       const res = await apiFetch<{ user: User }>("/api/v1/auth/login", {
         method: "POST",
-        body: JSON.stringify({ email: em, password: pw, remember }),
+        body: JSON.stringify({
+          email: em,
+          password: pw,
+          remember,
+          ...(mfaRequired && mfaCode.trim()
+            ? useRecovery
+              ? { recovery_code: mfaCode.trim() }
+              : { mfa_code: mfaCode.trim() }
+            : {}),
+        }),
       });
       setUser(normalizeUser(res.user as unknown as Record<string, unknown>));
       const refreshed = await refreshUser();
       const firstName = (refreshed?.full_name || res.user.full_name || "there").split(" ")[0];
+      const inviteToken = params.get("invite");
+      if (inviteToken) {
+        try {
+          await acceptWorkspaceInvite(inviteToken);
+          toast(`Welcome, ${firstName}!`, "success");
+          router.replace("/workspaces");
+          return;
+        } catch (inviteErr) {
+          toast((inviteErr as Error).message || "Could not accept workspace invite.", "error");
+        }
+      }
       toast(`Welcome back, ${firstName}!`, "success");
-      if (refreshed?.role === "admin") router.replace("/dashboard");
+      if (refreshed?.force_password_reset) router.replace("/settings");
       else router.replace("/dashboard");
     } catch (err) {
+      if (err instanceof Error && err.message.toLowerCase().includes("mfa")) {
+        setMfaRequired(true);
+        setError(null);
+        return;
+      }
       setError((err as Error).message || "Sign in failed.");
     } finally {
       setSubmitting(false);
@@ -99,6 +135,25 @@ function LoginFormInner() {
       else setGoogleSheet(true);
     } catch (err) {
       toast((err as Error).message || "Couldn't start Google sign-in.", "error");
+    }
+  };
+
+  const handleFirebaseGoogle = async () => {
+    if (firebaseBusy) return;
+    setFirebaseBusy(true);
+    setError(null);
+    try {
+      const { signInWithFirebaseGoogle } = await import("@/lib/firebase");
+      const idToken = await signInWithFirebaseGoogle();
+      const signedIn = await firebaseLogin(idToken, params.get("invite"));
+      setUser(signedIn);
+      const refreshed = await refreshUser();
+      toast("Signed in with Firebase", "success");
+      router.replace(refreshed?.force_password_reset ? "/settings" : "/dashboard");
+    } catch (err) {
+      setError((err as Error).message || "Firebase sign-in failed.");
+    } finally {
+      setFirebaseBusy(false);
     }
   };
 
@@ -141,6 +196,18 @@ function LoginFormInner() {
             <GoogleLogo />
             <span>Continue with Google</span>
           </button>
+
+          {firebaseConfigured && (
+            <button
+              type="button"
+              disabled={submitting || firebaseBusy}
+              onClick={handleFirebaseGoogle}
+              className="flex w-full items-center justify-center gap-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--accent)]/40 px-4 py-2.5 text-[14px] font-semibold text-[var(--accent)] shadow-[0_1px_2px_rgba(0,0,0,0.04)] hover:bg-[var(--accent-soft)] transition active:scale-[0.98] disabled:opacity-60"
+            >
+              <GoogleLogo />
+              <span>{firebaseBusy ? "Signing in…" : "Continue with Google (Firebase)"}</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -206,6 +273,29 @@ function LoginFormInner() {
               Forgot password?
             </Link>
           </div>
+
+          {mfaRequired && (
+            <div className="space-y-2 rounded-2xl border border-[var(--separator)] bg-[var(--bg-secondary)] p-3.5">
+              <p className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+                Two-factor authentication required
+              </p>
+              <input
+                type="text"
+                inputMode={useRecovery ? "text" : "numeric"}
+                value={mfaCode}
+                onChange={(e) => setMfaCode(e.target.value)}
+                placeholder={useRecovery ? "Recovery code" : "6-digit authenticator code"}
+                className="ios-input w-full px-3.5 py-2.5 text-[14px]"
+              />
+              <button
+                type="button"
+                onClick={() => setUseRecovery((v) => !v)}
+                className="text-[12px] font-semibold text-[var(--accent)] hover:underline"
+              >
+                {useRecovery ? "Use authenticator code instead" : "Use a recovery code instead"}
+              </button>
+            </div>
+          )}
 
           {error && (
             <div className="rounded-xl bg-[var(--danger-soft)] px-3.5 py-2.5 text-[12.5px] font-medium text-[var(--danger)]">

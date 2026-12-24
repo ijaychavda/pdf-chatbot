@@ -20,6 +20,7 @@ import type {
   SystemInfo,
   User,
   UserPreferences,
+  UserRole,
 } from "@/lib/types";
 
 const API = "/api/v1";
@@ -43,9 +44,12 @@ export function normalizePreferences(raw: Record<string, unknown> | null | undef
 
 export function normalizeUser(raw: Record<string, unknown>): User {
   const roleRaw = String(raw.role || "user");
+  const role: UserRole = ["user", "moderator", "admin", "super_admin"].includes(roleRaw)
+    ? (roleRaw as UserRole)
+    : "user";
   const prefsRaw = (raw.preferences as Record<string, unknown> | null | undefined) || {};
   const provider = String(
-    raw.auth_provider || (prefsRaw.oauth_provider === "google" ? "google" : "password"),
+    raw.auth_provider || (prefsRaw.oauth_provider === "google" ? "google" : prefsRaw.oauth_provider === "firebase" ? "firebase" : "password"),
   );
   const quota = Number(raw.storage_quota_b ?? raw.storage_quota_bytes ?? 0);
   return {
@@ -54,9 +58,11 @@ export function normalizeUser(raw: Record<string, unknown>): User {
     full_name: String(raw.full_name || "User"),
     avatar_url: (raw.avatar_url as string | null) ?? null,
     auth_provider: provider,
-    role: ["admin", "super_admin", "moderator"].includes(roleRaw) ? "admin" : "user",
+    role,
     status: raw.status === "suspended" ? "suspended" : "active",
     has_password: raw.has_password === undefined ? true : Boolean(raw.has_password),
+    force_password_reset: Boolean(raw.force_password_reset),
+    email_verified: raw.email_verified === undefined ? true : Boolean(raw.email_verified),
     preferences: normalizePreferences(prefsRaw),
     storage_quota_b: quota,
     created_at: String(raw.created_at || new Date().toISOString()),
@@ -139,6 +145,448 @@ export async function updateProfile(fullName: string): Promise<User> {
   return normalizeUser(data.user);
 }
 
+export async function changePassword(currentPassword: string, newPassword: string): Promise<void> {
+  await apiFetch(`${API}/me/change-password`, {
+    method: "POST",
+    body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+  });
+}
+
+export async function requestEmailVerification(): Promise<{ message: string; verify_token?: string }> {
+  return apiFetch<{ message: string; verify_token?: string }>(`${API}/auth/verify-email/request`, {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
+export async function verifyEmailToken(token: string): Promise<{ message: string }> {
+  return apiFetch<{ message: string }>(`${API}/auth/verify-email`, {
+    method: "POST",
+    body: JSON.stringify({ token }),
+  });
+}
+
+export async function firebaseLogin(idToken: string, inviteToken?: string | null): Promise<User> {
+  const data = await apiFetch<{ user: Record<string, unknown> }>(`${API}/auth/firebase`, {
+    method: "POST",
+    body: JSON.stringify({ id_token: idToken, remember: true, invite_token: inviteToken || null }),
+  });
+  return normalizeUser(data.user);
+}
+
+export async function listActivities(): Promise<{ items: Array<Record<string, unknown>> }> {
+  return apiFetch<{ items: Array<Record<string, unknown>> }>(`${API}/me/activities`);
+}
+
+export async function acceptWorkspaceInvite(token: string): Promise<void> {
+  await apiFetch(`${API}/workspaces/invites/accept`, {
+    method: "POST",
+    body: JSON.stringify({ token }),
+  });
+}
+
+export async function globalSearch(q: string, scope = "all"): Promise<{ items: Array<Record<string, unknown>> }> {
+  const sp = new URLSearchParams({ q: q.trim(), scope, limit: "40" });
+  return apiFetch<{ items: Array<Record<string, unknown>> }>(`${API}/search?${sp.toString()}`);
+}
+
+export async function compareDocuments(documentIds: string[], criteria?: string[]): Promise<Record<string, unknown>> {
+  return apiFetch<Record<string, unknown>>(`${API}/compare`, {
+    method: "POST",
+    body: JSON.stringify({ document_ids: documentIds, ...(criteria?.length ? { criteria } : {}) }),
+  });
+}
+
+export async function downloadCompareExport(
+  documentIds: string[],
+  criteria: string[] | undefined,
+  format: "md" | "csv" | "pdf",
+): Promise<void> {
+  const res = await apiDownload(`${API}/compare/export`, {
+    method: "POST",
+    body: JSON.stringify({ document_ids: documentIds, criteria: criteria || null, format }),
+  });
+  const url = URL.createObjectURL(res.blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = res.filename || `document-comparison.${format}`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+export async function listFlashcardDecks(): Promise<{ decks: Array<Record<string, unknown>> }> {
+  return apiFetch<{ decks: Array<Record<string, unknown>> }>(`${API}/flashcards/decks`);
+}
+
+export async function createFlashcardDeck(payload: { title: string; description?: string; document_id?: string | null }) {
+  return apiFetch<{ deck: Record<string, unknown> }>(`${API}/flashcards/decks`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteFlashcardDeck(id: string): Promise<void> {
+  await apiFetch(`${API}/flashcards/decks/${id}`, { method: "DELETE" });
+}
+
+export async function generateFlashcards(deckId: string, source: "document" | "saved_note" | "quiz_mistakes", sourceId: string, limit = 12) {
+  return apiFetch<{ deck: Record<string, unknown>; created: number }>(`${API}/flashcards/decks/${deckId}/generate`, {
+    method: "POST",
+    body: JSON.stringify({ source, source_id: sourceId, limit }),
+  });
+}
+
+export async function listFlashcards(deckId: string): Promise<{ cards: Array<Record<string, unknown>> }> {
+  return apiFetch<{ cards: Array<Record<string, unknown>> }>(`${API}/flashcards/decks/${deckId}/cards?limit=200`);
+}
+
+export async function reviewFlashcard(cardId: string, quality: number): Promise<{ card: Record<string, unknown> }> {
+  return apiFetch<{ card: Record<string, unknown> }>(`${API}/flashcards/cards/${cardId}/review`, {
+    method: "POST",
+    body: JSON.stringify({ quality }),
+  });
+}
+
+export async function listWorkspaces(): Promise<{ items: Array<Record<string, unknown>> }> {
+  return apiFetch<{ items: Array<Record<string, unknown>> }>(`${API}/workspaces`);
+}
+
+export async function createWorkspace(name: string): Promise<{ workspace: Record<string, unknown> }> {
+  return apiFetch<{ workspace: Record<string, unknown> }>(`${API}/workspaces`, {
+    method: "POST",
+    body: JSON.stringify({ name }),
+  });
+}
+
+export async function getWorkspace(id: string): Promise<Record<string, unknown>> {
+  return apiFetch<Record<string, unknown>>(`${API}/workspaces/${id}`);
+}
+
+export async function createWorkspaceInvite(workspaceId: string, email: string, role: "editor" | "viewer" = "viewer"): Promise<Record<string, unknown>> {
+  return apiFetch<Record<string, unknown>>(`${API}/workspaces/${workspaceId}/invites`, {
+    method: "POST",
+    body: JSON.stringify({ email, role, expires_in_days: 7 }),
+  });
+}
+
+export async function removeWorkspace(workspaceId: string): Promise<void> {
+  await apiFetch(`${API}/workspaces/${workspaceId}`, { method: "DELETE" });
+}
+
+export async function listApiKeys(): Promise<{ items: Array<Record<string, unknown>> }> {
+  return apiFetch<{ items: Array<Record<string, unknown>> }>(`${API}/developer/api-keys`);
+}
+
+export async function createApiKey(name: string, scopes: string[]): Promise<{ api_key: Record<string, unknown>; key: string; secret: string }> {
+  return apiFetch<{ api_key: Record<string, unknown>; key: string; secret: string }>(`${API}/developer/api-keys`, {
+    method: "POST",
+    body: JSON.stringify({ name, scopes }),
+  });
+}
+
+export async function revokeApiKey(id: string): Promise<void> {
+  await apiFetch(`${API}/developer/api-keys/${id}`, { method: "DELETE" });
+}
+
+export async function listWebhooks(): Promise<{ items: Array<Record<string, unknown>> }> {
+  return apiFetch<{ items: Array<Record<string, unknown>> }>(`${API}/developer/webhooks`);
+}
+
+export async function createWebhook(url: string, events: string[]): Promise<{ webhook: Record<string, unknown>; secret: string }> {
+  return apiFetch<{ webhook: Record<string, unknown>; secret: string }>(`${API}/developer/webhooks`, {
+    method: "POST",
+    body: JSON.stringify({ url, events, is_active: true }),
+  });
+}
+
+export async function deleteWebhook(id: string): Promise<void> {
+  await apiFetch(`${API}/developer/webhooks/${id}`, { method: "DELETE" });
+}
+
+export async function listFeatureFlags(): Promise<{ items: Array<Record<string, unknown>> }> {
+  return apiFetch<{ items: Array<Record<string, unknown>> }>(`${API}/admin/feature-flags`);
+}
+
+export async function setFeatureFlag(key: string, enabled: boolean): Promise<void> {
+  try {
+    await apiFetch(`${API}/admin/feature-flags/${key}`, {
+      method: "PATCH",
+      body: JSON.stringify({ enabled, rollout_pct: 100, allowed_roles: [] }),
+    });
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) {
+      await apiFetch(`${API}/admin/feature-flags`, {
+        method: "POST",
+        body: JSON.stringify({ key, name: key.replace(/_/g, " "), enabled, rollout_pct: 100, allowed_roles: [] }),
+      });
+      return;
+    }
+    throw err;
+  }
+}
+
+export async function createShareLink(payload: {
+  resource_type: "conversation" | "saved_note" | "quiz" | "document" | "collection";
+  resource_id: string;
+  password?: string | null;
+  expires_in_days?: number | null;
+}): Promise<{ share: Record<string, unknown> }> {
+  return apiFetch<{ share: Record<string, unknown> }>(`${API}/shares`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateDocument(
+  id: string,
+  payload: { title?: string; collection_id?: string | null; tags?: string[] },
+): Promise<PdfDocument> {
+  const res = await apiFetch<{ document: Record<string, unknown> }>(`${API}/documents/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+  return normalizeDocument(res.document);
+}
+
+export async function downloadDocumentsZip(documentIds: string[]): Promise<void> {
+  const res = await apiDownload(`${API}/documents/bulk-zip`, {
+    method: "POST",
+    body: JSON.stringify({ document_ids: documentIds }),
+  });
+  const url = URL.createObjectURL(res.blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = res.filename || "pdfchat-documents.zip";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+export async function deleteCollection(id: string): Promise<void> {
+  await apiFetch(`${API}/collections/${id}`, { method: "DELETE" });
+}
+
+export async function renameCollection(id: string, name: string): Promise<void> {
+  await apiFetch(`${API}/collections/${id}`, { method: "PATCH", body: JSON.stringify({ name }) });
+}
+
+export async function listAdminDocuments(search?: string): Promise<{ items: Array<Record<string, unknown>> }> {
+  const sp = new URLSearchParams({ limit: "100" });
+  if (search?.trim()) sp.set("search", search.trim());
+  return apiFetch<{ items: Array<Record<string, unknown>> }>(`${API}/admin/documents?${sp.toString()}`);
+}
+
+export async function deleteAdminDocument(id: string): Promise<void> {
+  await apiFetch(`${API}/admin/documents/${id}`, { method: "DELETE" });
+}
+
+export async function listAdminCollections(search?: string): Promise<{ items: Array<Record<string, unknown>> }> {
+  const sp = new URLSearchParams({ limit: "100" });
+  if (search?.trim()) sp.set("search", search.trim());
+  return apiFetch<{ items: Array<Record<string, unknown>> }>(`${API}/admin/collections?${sp.toString()}`);
+}
+
+export async function deleteAdminCollection(id: string): Promise<void> {
+  await apiFetch(`${API}/admin/collections/${id}`, { method: "DELETE" });
+}
+
+export async function listAdminJobs(status = "all"): Promise<{ items: Array<Record<string, unknown>> }> {
+  const sp = new URLSearchParams({ limit: "100" });
+  if (status && status !== "all") sp.set("status", status);
+  return apiFetch<{ items: Array<Record<string, unknown>> }>(`${API}/admin/jobs?${sp.toString()}`);
+}
+
+export async function adminJobAction(jobId: string, action: "retry" | "cancel"): Promise<void> {
+  await apiFetch(`${API}/admin/jobs/${jobId}/${action}`, { method: "POST" });
+}
+
+export async function adminRetryFailedJobs(): Promise<{ queued: number }> {
+  return apiFetch<{ queued: number }>(`${API}/admin/jobs/retry-failed`, { method: "POST" });
+}
+
+export async function listAdminAuditLogs(search?: string): Promise<{ items: Array<Record<string, unknown>> }> {
+  const sp = new URLSearchParams({ limit: "100" });
+  if (search?.trim()) sp.set("search", search.trim());
+  return apiFetch<{ items: Array<Record<string, unknown>> }>(`${API}/admin/audit-logs?${sp.toString()}`);
+}
+
+export async function listAdminSessions(search?: string): Promise<{ items: Array<Record<string, unknown>> }> {
+  const sp = new URLSearchParams({ limit: "100" });
+  if (search?.trim()) sp.set("search", search.trim());
+  return apiFetch<{ items: Array<Record<string, unknown>> }>(`${API}/admin/sessions?${sp.toString()}`);
+}
+
+export async function revokeAdminSession(id: string): Promise<void> {
+  await apiFetch(`${API}/admin/sessions/${id}`, { method: "DELETE" });
+}
+
+export async function createAdminUser(payload: {
+  email: string;
+  full_name: string;
+  password?: string;
+  role?: UserRole;
+  plan_tier?: string;
+  storage_quota_bytes?: number;
+  force_password_reset?: boolean;
+}): Promise<{ user: Record<string, unknown>; temporary_password?: string | null }> {
+  return apiFetch<{ user: Record<string, unknown>; temporary_password?: string | null }>(`${API}/admin/users`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteAdminUser(id: string, password: string, mode: "soft" | "hard" = "soft"): Promise<void> {
+  await apiFetch(`${API}/admin/users/${id}?mode=${mode}`, {
+    method: "DELETE",
+    body: JSON.stringify({ password }),
+  });
+}
+
+export async function resetAdminUserPassword(id: string, forceReset = true): Promise<{ reset_token: string; reset_url: string }> {
+  return apiFetch<{ reset_token: string; reset_url: string }>(`${API}/admin/users/${id}/reset-password`, {
+    method: "POST",
+    body: JSON.stringify({ force_reset: forceReset }),
+  });
+}
+
+export async function impersonateAdminUser(id: string): Promise<Record<string, unknown>> {
+  return apiFetch<Record<string, unknown>>(`${API}/admin/users/${id}/impersonate`, { method: "POST" });
+}
+
+export async function stopImpersonation(): Promise<{ user: Record<string, unknown> }> {
+  return apiFetch<{ user: Record<string, unknown> }>(`${API}/admin/impersonation/stop`, { method: "POST" });
+}
+
+export async function listAdminSettings(): Promise<{ items: Array<Record<string, unknown>> }> {
+  return apiFetch<{ items: Array<Record<string, unknown>> }>(`${API}/admin/settings`);
+}
+
+export async function updateAdminSettings(values: Record<string, unknown>): Promise<void> {
+  await apiFetch(`${API}/admin/settings`, { method: "PATCH", body: JSON.stringify({ values }) });
+}
+
+export async function listAdminPlans(): Promise<{ items: Array<Record<string, unknown>> }> {
+  return apiFetch<{ items: Array<Record<string, unknown>> }>(`${API}/admin/plans`);
+}
+
+export async function listAdminAnnouncements(): Promise<{ items: Array<Record<string, unknown>> }> {
+  return apiFetch<{ items: Array<Record<string, unknown>> }>(`${API}/admin/announcements`);
+}
+
+export async function createAdminAnnouncement(payload: { title: string; body: string; severity?: string }): Promise<void> {
+  await apiFetch(`${API}/admin/announcements`, { method: "POST", body: JSON.stringify(payload) });
+}
+
+export async function deleteAdminAnnouncement(id: string): Promise<void> {
+  await apiFetch(`${API}/admin/announcements/${id}`, { method: "DELETE" });
+}
+
+export async function listAdminFeedback(): Promise<{ items: Array<Record<string, unknown>> }> {
+  return apiFetch<{ items: Array<Record<string, unknown>> }>(`${API}/admin/feedback`);
+}
+
+export async function updateAdminFeedback(messageId: string, status: string, adminNote?: string): Promise<void> {
+  await apiFetch(`${API}/admin/feedback/${messageId}`, {
+    method: "PATCH",
+    body: JSON.stringify({ status, admin_note: adminNote || null }),
+  });
+}
+
+export async function listPromptTemplates(): Promise<{ items: Array<Record<string, unknown>> }> {
+  return apiFetch<{ items: Array<Record<string, unknown>> }>(`${API}/admin/prompt-templates`);
+}
+
+export async function createPromptTemplate(payload: { slug: string; title: string; category?: string; body: string }): Promise<void> {
+  await apiFetch(`${API}/admin/prompt-templates`, { method: "POST", body: JSON.stringify(payload) });
+}
+
+export async function deletePromptTemplate(id: string): Promise<void> {
+  await apiFetch(`${API}/admin/prompt-templates/${id}`, { method: "DELETE" });
+}
+
+export async function testProvider(kind: "llm" | "embedding" | "ocr"): Promise<Record<string, unknown>> {
+  return apiFetch<Record<string, unknown>>(`${API}/admin/settings/test-connection`, {
+    method: "POST",
+    body: JSON.stringify({ kind }),
+  });
+}
+
+export async function listDueFlashcards(): Promise<{ cards: Array<Record<string, unknown>> }> {
+  return apiFetch<{ cards: Array<Record<string, unknown>> }>(`${API}/flashcards/due?limit=50`);
+}
+
+export async function downloadFlashcardExport(deckId: string, title: string): Promise<void> {
+  const res = await apiDownload(`${API}/flashcards/decks/${deckId}/export`);
+  const url = URL.createObjectURL(res.blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = res.filename || `${title.replace(/[^a-z0-9]+/gi, "_")}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+export async function addWorkspaceMember(workspaceId: string, email: string, role: "editor" | "viewer"): Promise<void> {
+  await apiFetch(`${API}/workspaces/${workspaceId}/members`, {
+    method: "POST",
+    body: JSON.stringify({ email, role }),
+  });
+}
+
+export async function removeWorkspaceMember(workspaceId: string, userId: string): Promise<void> {
+  await apiFetch(`${API}/workspaces/${workspaceId}/members/${userId}`, { method: "DELETE" });
+}
+
+export async function attachWorkspaceDocument(workspaceId: string, documentId: string): Promise<void> {
+  await apiFetch(`${API}/workspaces/${workspaceId}/documents/${documentId}`, { method: "POST" });
+}
+
+export async function detachWorkspaceDocument(workspaceId: string, documentId: string): Promise<void> {
+  await apiFetch(`${API}/workspaces/${workspaceId}/documents/${documentId}`, { method: "DELETE" });
+}
+
+export async function testWebhook(hookId: string): Promise<Record<string, unknown>> {
+  return apiFetch<Record<string, unknown>>(`${API}/developer/webhooks/${hookId}/test`, { method: "POST" });
+}
+
+export async function listWebhookDeliveries(hookId: string): Promise<{ items: Array<Record<string, unknown>> }> {
+  return apiFetch<{ items: Array<Record<string, unknown>> }>(`${API}/developer/webhooks/${hookId}/deliveries`);
+}
+
+export async function mfaStatus(): Promise<Record<string, unknown>> {
+  return apiFetch<Record<string, unknown>>(`${API}/mfa/status`);
+}
+
+export async function mfaSetup(): Promise<{ secret: string; otpauth_url: string; recovery_codes: string[] }> {
+  return apiFetch<{ secret: string; otpauth_url: string; recovery_codes: string[] }>(`${API}/mfa/setup`, {
+    method: "POST",
+  });
+}
+
+export async function mfaEnable(code: string): Promise<void> {
+  await apiFetch(`${API}/mfa/enable`, { method: "POST", body: JSON.stringify({ code }) });
+}
+
+export async function mfaDisable(payload: { password?: string; code?: string; recovery_code?: string }): Promise<void> {
+  await apiFetch(`${API}/mfa/disable`, { method: "POST", body: JSON.stringify(payload) });
+}
+
+export async function downloadAccountExport(): Promise<void> {
+  const res = await apiDownload(`${API}/me/export`);
+  const url = URL.createObjectURL(res.blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = res.filename || "pdfchat-export.json";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
 export async function listSessions(): Promise<SessionInfo[]> {
   const data = await apiFetch<{ items: Array<Record<string, unknown>> }>(`${API}/me/sessions`);
   return (data.items || []).map((s) => ({
@@ -186,6 +634,7 @@ export function normalizeDocument(raw: Record<string, unknown>): PdfDocument {
     chunk_count: Number(raw.chunk_count ?? 0),
     word_count: typeof raw.word_count === "number" ? raw.word_count : undefined,
     is_scanned: Boolean(raw.is_scanned),
+    requires_password: Boolean(raw.requires_password),
     status: (raw.status as PdfDocument["status"]) || "queued",
     progress_pct: Number(raw.progress_pct ?? 0),
     error_message: (raw.error_message as string | null) ?? null,
@@ -245,19 +694,22 @@ export async function uploadDocuments(files: File[], collectionId?: string | nul
   return {
     results: (data.items || []).map((item) => {
       const doc = item.document ? normalizeDocument(item.document) : undefined;
-      const status: "ready" | "duplicate" | "failed" | "error" = item.duplicate
+      const status: "ready" | "duplicate" | "failed" | "error" | "processing" = item.duplicate
         ? "duplicate"
         : item.error || !doc
           ? "error"
           : doc.status === "failed"
             ? "failed"
-            : "ready";
+            : doc.status === "ready"
+              ? "ready"
+              : "processing";
       return {
         file_name: item.filename,
         status,
         document_id: doc?.id,
         is_scanned: doc?.is_scanned,
         error: item.error || undefined,
+        error_code: item.error_code,
         document: doc,
       };
     }),
@@ -269,6 +721,21 @@ export async function deleteDocuments(documentIds: string[]): Promise<void> {
     method: "POST",
     body: JSON.stringify({ action: "delete", document_ids: documentIds }),
   });
+}
+
+export async function unlockDocument(documentId: string, password: string): Promise<PdfDocument> {
+  const data = await apiFetch<{ document: Record<string, unknown> }>(`${API}/documents/${documentId}/unlock`, {
+    method: "POST",
+    body: JSON.stringify({ password }),
+  });
+  return normalizeDocument(data.document);
+}
+
+export async function reindexDocument(documentId: string): Promise<PdfDocument> {
+  const data = await apiFetch<{ document: Record<string, unknown> }>(`${API}/documents/${documentId}/reindex`, {
+    method: "POST",
+  });
+  return normalizeDocument(data.document);
 }
 
 export async function importDocumentFromUrl(url: string, collectionId?: string | null) {
@@ -540,6 +1007,13 @@ export async function generateQABank(document_ids: string[], style = "detailed",
   });
 }
 
+export async function generateQuizFromQABank(bankId: string): Promise<{ quiz: QuizSummary }> {
+  const raw = await apiFetch<Record<string, unknown>>(`${API}/qa/${bankId}/quiz`, { method: "POST" });
+  const quiz = normalizeQuizSummary(raw);
+  rememberQuizId(quiz.id);
+  return { quiz };
+}
+
 export async function bookmarkQAItem(itemId: string, bookmarked: boolean): Promise<void> {
   await apiFetch(`${API}/qa/items/${itemId}`, {
     method: "PATCH",
@@ -571,19 +1045,22 @@ export async function downloadQABankExport(id: string, format: "md" | "pdf", tit
 function normalizeQuizQuestion(raw: Record<string, unknown>, index: number): QuizQuestion {
   const qtypeRaw = String(raw.question_type || "mcq");
   const isTf = qtypeRaw === "true_false";
+  const isShort = qtypeRaw === "short_answer";
   const optionsRaw = (raw.options && typeof raw.options === "object" ? raw.options : {}) as Record<string, string>;
   const options = isTf
     ? ["True", "False"]
-    : Object.keys(optionsRaw)
-        .sort()
-        .map((key) => String(optionsRaw[key]));
+    : isShort
+      ? []
+      : Object.keys(optionsRaw)
+          .sort()
+          .map((key) => String(optionsRaw[key]));
   return {
     id: String(raw.id || `q_${index}`),
     question_num: index + 1,
     document_id: (raw.document_id as string | null) ?? null,
     document_name: String(raw.source_document || raw.document_name || ""),
     page_number: Number(raw.source_page ?? raw.page_number ?? 1) || 1,
-    question_type: isTf ? "tf" : "mcq",
+    question_type: isTf ? "tf" : isShort ? "short" : "mcq",
     prompt: String(raw.question || raw.prompt || ""),
     options,
     correct_index: -1,
@@ -610,6 +1087,7 @@ function normalizeQuizSummary(raw: Record<string, unknown>): QuizSummary {
     time_limit_sec: Math.max(60, Number(raw.total_questions || questionsRaw.length || 6) * 60),
     is_pinned: false,
     created_at: String(raw.created_at || raw.started_at || new Date().toISOString()),
+    status: String(raw.status || "in_progress"),
     latest_score: result ? Number(result.percentage ?? 0) : null,
     latest_passed: result ? Boolean(result.passed) : null,
     attempt_count: raw.status === "completed" ? 1 : 0,
@@ -642,6 +1120,19 @@ function resultToAttempt(
   const score = Number(result.score || 0);
   const total = Number(result.total || 0);
   const percentage = Number(result.percentage ?? (total ? (score / total) * 100 : 0));
+  const review_details = details.map((raw) => {
+    const q = raw as Record<string, unknown>;
+    return {
+      id: String(q.id || ""),
+      question: String(q.question || ""),
+      selected_answer: q.selected_answer == null ? null : String(q.selected_answer),
+      correct_answer: String(q.correct_answer || ""),
+      is_correct: Boolean(q.is_correct),
+      explanation: String(q.explanation || ""),
+      source_page: q.source_page == null ? null : Number(q.source_page),
+      source_document: q.source_document == null ? null : String(q.source_document),
+    };
+  });
   return {
     id: String(result.attempt_id || quizId),
     quiz_id: String(result.attempt_id || quizId),
@@ -652,6 +1143,7 @@ function resultToAttempt(
     passed: Boolean(result.passed ?? percentage >= 70),
     time_taken_sec: Number(result.time_taken_seconds || 0),
     page_breakdown,
+    review_details,
     created_at: new Date().toISOString(),
   };
 }
@@ -688,7 +1180,8 @@ export async function generateQuiz(payload: {
   quiz_type: "mcq" | "tf" | "mixed";
 }): Promise<{ quiz: QuizSummary }> {
   const docIds = Array.from(new Set(payload.document_ids || [])).filter(Boolean);
-  const questionType = payload.quiz_type === "tf" ? "true_false" : "mcq";
+  const questionType =
+    payload.quiz_type === "tf" ? "true_false" : payload.quiz_type === "mixed" ? "mixed" : "mcq";
   const body = {
     question_count: Math.min(30, Math.max(5, payload.count || 10)),
     difficulty: payload.difficulty || "mixed",
@@ -719,7 +1212,7 @@ export async function getQuizAttempt(quizId: string): Promise<{ quiz: QuizSummar
 
 export async function submitQuiz(
   quizId: string,
-  answers: Record<string, number>,
+  answers: Record<string, string | number>,
   quiz: QuizSummary,
 ): Promise<{ attempt: QuizAttempt }> {
   const converted: Record<string, unknown> = {};
@@ -728,9 +1221,11 @@ export async function submitQuiz(
     const value = answers[q.id];
     if (value === undefined || value === null) continue;
     if (q.question_type === "tf") {
-      converted[q.id] = value === 0;
+      converted[q.id] = value === 0 || value === "0" || value === "True" || value === "true";
+    } else if (q.question_type === "short") {
+      converted[q.id] = String(value);
     } else {
-      converted[q.id] = value;
+      converted[q.id] = typeof value === "number" ? value : Number(value);
     }
   }
   const raw = await apiFetch<Record<string, unknown>>(`${API}/quiz/${quizId}/submit`, {
@@ -812,6 +1307,18 @@ export async function generateWeakAreasQuiz(): Promise<{ quiz: QuizSummary }> {
   return { quiz };
 }
 
+export async function deleteQuiz(quizId: string): Promise<void> {
+  await apiFetch(`${API}/quiz/${quizId}`, { method: "DELETE" });
+  if (typeof window !== "undefined") {
+    try {
+      const ids = storedQuizIds().filter((id) => id !== quizId);
+      window.localStorage.setItem(QUIZ_STORE_KEY, JSON.stringify(ids));
+    } catch {
+      // ignore storage errors
+    }
+  }
+}
+
 /* ------------------------------------------------------------------ admin */
 
 export async function getAdminOverview(): Promise<AdminOverview> {
@@ -879,6 +1386,9 @@ export async function listAdminUsers(search?: string, filterBy = "all"): Promise
   const data = await apiFetch<{ items: Array<Record<string, unknown>> }>(`${API}/admin/users?${sp.toString()}`);
   const rows: AdminUserRow[] = (data.items || []).map((item) => {
     const roleRaw = String(item.role || "user");
+    const role: UserRole = ["user", "moderator", "admin", "super_admin"].includes(roleRaw)
+      ? (roleRaw as UserRole)
+      : "user";
     const quota = Number(item.storage_quota_bytes || 0);
     const used = Number(item.storage_used_bytes ?? 0);
     const statusRaw = String(item.status || "active");
@@ -890,7 +1400,7 @@ export async function listAdminUsers(search?: string, filterBy = "all"): Promise
       email: String(item.email || ""),
       full_name: String(item.full_name || "User"),
       auth_provider: prefsRaw.oauth_provider === "google" ? "google" : "password",
-      role: roleRaw === "user" ? "user" : "admin",
+      role,
       status: statusRaw === "active" ? "active" : "suspended",
       storage_quota_b: quota,
       storage_used_b: used,
@@ -901,7 +1411,8 @@ export async function listAdminUsers(search?: string, filterBy = "all"): Promise
   });
   let filtered = rows;
   if (filterBy === "users") filtered = rows.filter((u) => u.role === "user");
-  else if (filterBy === "admins") filtered = rows.filter((u) => u.role === "admin");
+  else if (filterBy === "admins")
+    filtered = rows.filter((u) => ["moderator", "admin", "super_admin"].includes(u.role));
   else if (filterBy === "google") filtered = rows.filter((u) => u.auth_provider === "google");
   else if (filterBy === "suspended") filtered = rows.filter((u) => u.status === "suspended");
   return { users: filtered };
@@ -909,10 +1420,10 @@ export async function listAdminUsers(search?: string, filterBy = "all"): Promise
 
 export async function updateAdminUser(
   id: string,
-  payload: { role?: "user" | "admin"; quotaMb?: number; status?: "active" | "suspended" },
+  payload: { role?: UserRole; quotaMb?: number; status?: "active" | "suspended" },
 ): Promise<void> {
   const body: Record<string, unknown> = {};
-  if (payload.role !== undefined) body.role = payload.role === "admin" ? "admin" : "user";
+  if (payload.role !== undefined) body.role = payload.role;
   if (payload.quotaMb !== undefined) body.storage_quota_bytes = Math.max(0, Math.round(payload.quotaMb * 1024 * 1024));
   if (Object.keys(body).length > 0) {
     await apiFetch(`${API}/admin/users/${id}`, { method: "PATCH", body: JSON.stringify(body) });
@@ -976,7 +1487,6 @@ export async function getAdminSystem(): Promise<AdminSystemData> {
 }
 
 export async function updateAdminSystem(payload: {
-  synthesizer?: string;
   max_upload_mb?: number;
   max_pages_per_pdf?: number;
   storage_quota_mb?: number;
@@ -985,16 +1495,40 @@ export async function updateAdminSystem(payload: {
   if (payload.max_upload_mb !== undefined) values.max_file_mb = Math.round(payload.max_upload_mb);
   if (payload.max_pages_per_pdf !== undefined) values.max_pages = Math.round(payload.max_pages_per_pdf);
   if (payload.storage_quota_mb !== undefined) values.default_storage_quota_mb = Math.round(payload.storage_quota_mb);
-  if (payload.synthesizer !== undefined) {
-    if (payload.synthesizer.startsWith("gemini:")) values.llm_model = payload.synthesizer.split(":")[1] || "gemini-2.0-flash";
-    else if (payload.synthesizer.startsWith("openai:")) values.llm_model = payload.synthesizer.split(":")[1] || "gpt-4o-mini";
-    else values.llm_model = "";
-  }
   await apiFetch(`${API}/admin/settings`, {
     method: "PATCH",
     body: JSON.stringify({ values }),
   });
   return getAdminSystem();
+}
+
+export async function getPublicShare(
+  token: string,
+  password?: string,
+): Promise<{ resource: Record<string, unknown>; view_count: number; expires_at?: string | null; shared_at?: string }> {
+  let res: Response;
+  try {
+    res = await fetch(`${API}/share/${encodeURIComponent(token)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      credentials: "omit",
+      cache: "no-store",
+      body: JSON.stringify(password ? { password } : {}),
+    });
+  } catch {
+    throw new ApiError("Can't reach the server. Check your connection and try again.", 0);
+  }
+  if (!res.ok) {
+    let message = "This share link could not be opened.";
+    try {
+      const data = await res.json();
+      if (typeof data?.detail === "string") message = data.detail;
+    } catch {
+      // ignore
+    }
+    throw new ApiError(message, res.status);
+  }
+  return res.json();
 }
 
 export { ApiError };

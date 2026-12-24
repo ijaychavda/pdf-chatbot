@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { useToast } from "@/components/providers";
-import { getAdminSystem, updateAdminSystem } from "@/lib/backend";
+import { getAdminSystem, listFeatureFlags, setFeatureFlag, updateAdminSystem } from "@/lib/backend";
 import type { AdminSystemData } from "@/lib/types";
 import { cn, formatRelativeTime } from "@/lib/utils";
 
@@ -20,7 +20,7 @@ export default function AdminSystemPage() {
   const [maxMb, setMaxMb] = useState(50);
   const [maxPages, setMaxPages] = useState(500);
   const [quotaMb, setQuotaMb] = useState(500);
-  const [synthesizer, setSynthesizer] = useState("local-hybrid-rag");
+  const [compareEnabled, setCompareEnabled] = useState(false);
 
   useEffect(() => {
     getAdminSystem()
@@ -29,18 +29,33 @@ export default function AdminSystemPage() {
         setMaxMb(res.max_upload_mb);
         setMaxPages(res.max_pages_per_pdf);
         setQuotaMb(res.storage_quota_mb);
-        setSynthesizer(res.synthesizer);
       })
       .catch((err) => toast((err as Error).message, "error"));
+    listFeatureFlags()
+      .then((res) => {
+        const flag = (res.items || []).find((item) => item.key === "document_compare");
+        setCompareEnabled(Boolean(flag?.enabled));
+      })
+      .catch(() => {});
   }, [toast]);
 
-  const handleSave = async (nextSynth?: string) => {
+  const toggleCompare = async () => {
+    const next = !compareEnabled;
+    try {
+      await setFeatureFlag("document_compare", next);
+      setCompareEnabled(next);
+      toast(next ? "Document comparison enabled" : "Document comparison disabled", "success");
+    } catch (err) {
+      toast((err as Error).message, "error");
+    }
+  };
+
+  const handleSave = async () => {
     try {
       const res = await updateAdminSystem({
         max_upload_mb: maxMb,
         max_pages_per_pdf: maxPages,
         storage_quota_mb: quotaMb,
-        synthesizer: nextSynth ?? synthesizer,
       });
       setData(res);
       toast("System configuration saved", "success");
@@ -68,37 +83,20 @@ export default function AdminSystemPage() {
             <p className="px-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-tertiary)]">
               AI Synthesizer
             </p>
-            <div className="ios-card overflow-hidden divide-y divide-[var(--separator)]">
-              {[
-                { id: "local-extractive-rag", title: "Local Hybrid RAG", desc: "Zero-key local engine with TF-IDF + FTS5 BM25 retrieval" },
-                { id: "gemini:gemini-2.0-flash", title: "Gemini API", desc: "Google cloud model, streamed grounded responses" },
-                { id: "openai:gpt-4o-mini", title: "OpenAI API", desc: "OpenAI cloud model, streamed grounded responses" },
-              ].map((opt) => {
-                const active = synthesizer.startsWith(opt.id.split(":")[0]);
-                return (
-                  <button
-                    key={opt.id}
-                    onClick={() => {
-                      setSynthesizer(opt.id);
-                      handleSave(opt.id);
-                    }}
-                    className="flex w-full items-center gap-3.5 px-4 py-3.5 text-left hover:bg-[var(--bg-secondary)]/55"
-                  >
-                    <span className={cn("h-4 w-4 rounded-full border-2 flex items-center justify-center shrink-0", active ? "border-[var(--accent)]" : "border-[var(--separator)]")}>
-                      {active && <span className="h-2 w-2 rounded-full bg-[var(--accent)]" />}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <p className="text-[14px] font-semibold">{opt.title}</p>
-                      <p className="text-[12px] text-[var(--text-tertiary)]">{opt.desc}</p>
-                    </div>
-                    {active && (
-                      <span className="rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent)]">
-                        Active
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
+            <div className="ios-card flex items-center justify-between gap-3 px-4 py-4">
+              <div>
+                <p className="text-[14.5px] font-semibold">
+                  {data?.synthesizer && data.synthesizer !== "local-extractive-rag"
+                    ? data.synthesizer
+                    : "Local Hybrid RAG"}
+                </p>
+                <p className="mt-0.5 text-[12px] text-[var(--text-tertiary)]">
+                  Configure LLM_BASE_URL, LLM_API_KEY and LLM_MODEL in backend environment to switch providers, then restart the API.
+                </p>
+              </div>
+              <span className="rounded-full bg-[var(--accent-soft)] px-3 py-0.5 text-[11.5px] font-semibold text-[var(--accent)]">
+                {data?.synthesizer && data.synthesizer !== "local-extractive-rag" ? "Provider" : "Local"}
+              </span>
             </div>
           </section>
 
@@ -142,6 +140,25 @@ export default function AdminSystemPage() {
 
         {/* Right Column */}
         <div className="lg:col-span-6 space-y-5">
+          <section className="space-y-2">
+            <p className="px-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-tertiary)]">
+              Feature Flags
+            </p>
+            <div className="ios-card flex items-center justify-between gap-3 px-4 py-4">
+              <div>
+                <p className="text-[14.5px] font-semibold">Document comparison</p>
+                <p className="mt-0.5 text-[12px] text-[var(--text-tertiary)]">Enables the Compare page for all users.</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void toggleCompare()}
+                className={compareEnabled ? "rounded-full bg-[var(--success)] px-3 py-1.5 text-[12px] font-semibold text-white" : "rounded-full bg-[var(--bg-secondary)] px-3 py-1.5 text-[12px] font-semibold text-[var(--text-secondary)]"}
+              >
+                {compareEnabled ? "Enabled" : "Disabled"}
+              </button>
+            </div>
+          </section>
+
           <section className="space-y-2">
             <p className="px-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-tertiary)]">
               Upload &amp; Storage Limits

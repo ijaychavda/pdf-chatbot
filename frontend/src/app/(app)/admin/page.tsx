@@ -58,7 +58,7 @@ export default function AdminOverviewPage() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    if (user?.role !== "admin") {
+    if (user?.role !== "admin" && user?.role !== "super_admin" && user?.role !== "moderator") {
       setLoading(false);
       return;
     }
@@ -68,12 +68,12 @@ export default function AdminOverviewPage() {
       .finally(() => setLoading(false));
   }, [user, toast]);
 
-  if (!loading && user?.role !== "admin") {
+  if (!loading && user?.role !== "admin" && user?.role !== "super_admin" && user?.role !== "moderator") {
     return (
       <div className="mx-auto max-w-md px-4 py-20 text-center space-y-3">
         <ShieldAlert className="mx-auto h-10 w-10 text-[var(--warning)]" />
         <h1 className="text-[22px] font-bold">Admin access required</h1>
-        <p className="text-[13.5px] text-[var(--text-secondary)]">Sign in with the demo admin account (`demo@pdfchat.local`) to open the Admin Console.</p>
+        <p className="text-[13.5px] text-[var(--text-secondary)]">Sign in with an administrator account to open the Admin Console.</p>
         <Link href="/dashboard" className="ios-btn-primary inline-block rounded-full px-5 py-2 text-[13.5px]">Back to Home</Link>
       </div>
     );
@@ -90,9 +90,21 @@ export default function AdminOverviewPage() {
             Updated just now, all systems normal.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Link href="/admin/users" className="ios-btn-secondary rounded-full px-4 py-2 text-[13px] font-semibold">
             Users &amp; Quotas
+          </Link>
+          <Link href="/admin/content" className="ios-btn-secondary rounded-full px-4 py-2 text-[13px] font-semibold">
+            Content
+          </Link>
+          <Link href="/admin/jobs" className="ios-btn-secondary rounded-full px-4 py-2 text-[13px] font-semibold">
+            Jobs
+          </Link>
+          <Link href="/admin/security" className="ios-btn-secondary rounded-full px-4 py-2 text-[13px] font-semibold">
+            Security
+          </Link>
+          <Link href="/admin/ai" className="ios-btn-secondary rounded-full px-4 py-2 text-[13px] font-semibold">
+            AI &amp; Plans
           </Link>
           <Link href="/admin/system" className="ios-btn-primary rounded-full px-4 py-2 text-[13px]">
             RAG Engine &amp; Logs

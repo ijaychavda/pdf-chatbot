@@ -108,6 +108,11 @@ class Settings(BaseSettings):
     oauth_google_client_secret: str = ""
     oauth_apple_client_id: str = ""
 
+    # Optional Firebase Authentication (add keys in a later session)
+    firebase_project_id: str = ""
+    firebase_service_account_file: str = ""
+    firebase_service_account_json: str = ""
+
     # Demo / seeding
     seed_demo_on_startup: bool = True
     demo_email: str = "demo@pdfchat.app"
@@ -160,6 +165,13 @@ class Settings(BaseSettings):
         base = self.ocr_base_url or self.llm_base_url or self.embedding_base_url
         key = self.ocr_api_key or self.llm_api_key or self.embedding_api_key
         return bool(base and key and self.ocr_model)
+
+    @property
+    def firebase_configured(self) -> bool:
+        return bool(
+            self.firebase_project_id
+            and (self.firebase_service_account_file or self.firebase_service_account_json)
+        )
 
     @property
     def ai_mode(self) -> str:

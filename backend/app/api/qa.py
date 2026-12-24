@@ -12,10 +12,10 @@ from sqlalchemy.orm import Session, selectinload
 from app.api.deps import get_current_user
 from app.core.db import get_db
 from app.core.sql_utils import like_pattern
-from app.models import Document, DocumentChunk, QABank, QAItem, User
-from app.serializers import iso, storage_used_bytes
+from app.models import Document, DocumentChunk, QABank, QAItem, QuizAttempt, User, utcnow
+from app.serializers import iso
 from app.services.access import accessible_documents_clause
-from app.services.quiz_generator import SourceChunk, generate_quiz
+from app.services.quiz_generator import SourceChunk, generate_quiz, public_question
 
 router = APIRouter(prefix="/qa", tags=["qa"])
 
@@ -189,6 +189,13 @@ def generate_qa_bank(
         quote = explanation
         if quote.lower().startswith("source:"):
             quote = quote.split(".", 1)[1].strip() if "." in quote else quote
+        if payload.style == "short":
+            answer = answer[:160]
+            quote = None
+        elif payload.style == "flashcards":
+            quote = None
+        elif explanation:
+            answer = f"{answer}\n\n{explanation}" if answer else explanation
         db.add(
             QAItem(
                 bank_id=bank.id,
@@ -206,6 +213,84 @@ def generate_qa_bank(
     db.commit()
     bank = _get_bank(db, user.id, bank.id)
     return {"bank": _bank_out(bank, include_items=True)}
+
+
+@router.post("/{bank_id}/quiz", status_code=status.HTTP_201_CREATED)
+def create_quiz_from_qa_bank(
+    bank_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Create an interactive quiz directly from the bank's extracted Q&A cards."""
+    bank = _get_bank(db, user.id, bank_id)
+    items = list(bank.items or [])
+    if not items:
+        raise HTTPException(status_code=422, detail="This Q&A bank has no questions yet.")
+    questions: list[dict[str, Any]] = []
+    for item in items[:30]:
+        questions.append(
+            {
+                "id": item.id,
+                "question": item.question,
+                "question_type": "short_answer",
+                "difficulty": "medium",
+                "options": {},
+                "correct_answer_index": 0,
+                "correct_answer_bool": False,
+                "answer_text": item.answer.split("\n\n", 1)[0].strip() or item.answer,
+                "explanation": item.quote or f"Source: {item.document_name}, page {item.page_number}.",
+                "source_page": item.page_number,
+                "source_document": item.document_name,
+                "source_section": item.section_title or "",
+                "topic": item.section_title or item.document_name or "General",
+            }
+        )
+    config = {
+        "question_count": len(questions),
+        "difficulty": "medium",
+        "question_type": "short_answer",
+        "include_timer": False,
+        "source_scope": "all_pdfs",
+        "selected_pdf_ids": list(bank.document_ids or []),
+        "collection_id": None,
+        "source_documents": [
+            {"id": doc_id, "title": title}
+            for doc_id, title in zip(
+                list(bank.document_ids or []),
+                [bank.scope_label or bank.title] * len(bank.document_ids or []),
+            )
+        ],
+    }
+    started = utcnow()
+    attempt = QuizAttempt(
+        user_id=user.id,
+        title=(bank.title or "Q&A Bank Quiz")[:240],
+        config=config,
+        questions=questions,
+        answers={},
+        status="in_progress",
+        score=0,
+        total=len(questions),
+        percentage=0.0,
+        started_at=started,
+    )
+    db.add(attempt)
+    db.commit()
+    db.refresh(attempt)
+    return {
+        "quiz_id": attempt.id,
+        "config": config,
+        "questions": [public_question(q) for q in questions],
+        "total_questions": len(questions),
+        "estimated_time_minutes": max(1, len(questions)),
+        "status": attempt.status,
+        "started_at": iso(attempt.started_at),
+        "completed_at": None,
+        "created_at": iso(attempt.started_at),
+        "deadline_at": None,
+        "saved_answers": {},
+        "result": None,
+    }
 
 
 @router.patch("/items/{item_id}")

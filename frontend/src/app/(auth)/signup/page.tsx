@@ -40,14 +40,22 @@ export default function SignupPage() {
     setError(null);
     setSubmitting(true);
     try {
+      const inviteToken =
+        typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("invite") : null;
       const res = await apiFetch<{ user: User }>("/api/v1/auth/register", {
         method: "POST",
-        body: JSON.stringify({ full_name: fullName, email, password, remember: true }),
+        body: JSON.stringify({
+          full_name: fullName,
+          email,
+          password,
+          remember: true,
+          ...(inviteToken ? { invite_token: inviteToken } : {}),
+        }),
       });
       setUser(normalizeUser(res.user as unknown as Record<string, unknown>));
       await refreshUser();
       toast("Account created!", "success");
-      router.replace("/dashboard");
+      router.replace(inviteToken ? "/workspaces" : "/dashboard");
     } catch (err) {
       setError((err as Error).message || "Registration failed.");
     } finally {

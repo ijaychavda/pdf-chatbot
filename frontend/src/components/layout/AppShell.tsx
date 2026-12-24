@@ -10,11 +10,14 @@ import {
   Bookmark,
   BrainCircuit,
   Clock,
+  Code2,
   Cpu,
   Files,
   Folder,
+  GitCompareArrows,
   HelpCircle,
   Home,
+  Layers,
   LogOut,
   MessageSquarePlus,
   MessageSquareText,
@@ -29,7 +32,7 @@ import {
 } from "lucide-react";
 import { useAuth, useTheme, useToast } from "@/components/providers";
 import { BrandMark } from "@/components/ui/primitives";
-import { createConversation, listCollections, listConversations, listDocuments } from "@/lib/backend";
+import { createConversation, listActivities, listCollections, listConversations, listDocuments } from "@/lib/backend";
 import type { ActivityItem, Collection, ConversationSummary, PdfDocument } from "@/lib/types";
 import { cn, formatRelativeTime, getInitials } from "@/lib/utils";
 
@@ -37,10 +40,16 @@ const USER_NAV = [
   { href: "/dashboard", label: "Home", icon: Home },
   { href: "/library", label: "Library", icon: Files },
   { href: "/chat", label: "Chat", icon: MessageSquareText },
+  { href: "/search", label: "Search", icon: Search },
+  { href: "/compare", label: "Compare", icon: GitCompareArrows },
   { href: "/qa", label: "All Q&A", icon: HelpCircle },
   { href: "/quiz", label: "Quiz", icon: BrainCircuit },
+  { href: "/flashcards", label: "Flashcards", icon: Layers },
+  { href: "/study", label: "Study", icon: Activity },
   { href: "/history", label: "History", icon: Clock },
   { href: "/saved", label: "Saved", icon: Bookmark },
+  { href: "/workspaces", label: "Workspaces", icon: Users },
+  { href: "/developer", label: "Developer", icon: Code2 },
   { href: "/settings", label: "Settings", icon: Settings },
 ];
 
@@ -74,17 +83,33 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [cmdChats, setCmdChats] = useState<ConversationSummary[]>([]);
 
   const unreadCount = useMemo(() => activities.filter((a) => !a.is_read).length, [activities]);
-  const isAdmin = user?.role === "admin";
+  const isAdmin = user?.role === "admin" || user?.role === "super_admin" || user?.role === "moderator";
   const inAdminArea = pathname.startsWith("/admin");
 
   useEffect(() => {
     let mounted = true;
     const loadShellData = async () => {
       try {
-        const [cols] = await Promise.all([listCollections()]);
+        const [cols, acts] = await Promise.all([
+          listCollections(),
+          listActivities().catch(() => ({ items: [] })),
+        ]);
         if (!mounted) return;
         setCollections(cols.collections);
-        setActivities([]);
+        setActivities(
+          (acts.items || []).map((raw) => {
+            const item = raw as Record<string, unknown>;
+            return {
+              id: String(item.id || ""),
+              kind: String(item.kind || "activity"),
+              title: String(item.title || ""),
+              detail: (item.detail as string | null) ?? null,
+              status: (item.status as ActivityItem["status"]) || "info",
+              is_read: Boolean(item.is_read),
+              created_at: String(item.created_at || new Date().toISOString()),
+            };
+          }),
+        );
       } catch {
         // ignore if unauthorized
       }

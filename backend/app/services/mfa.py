@@ -9,6 +9,7 @@ import struct
 import time
 from urllib.parse import quote
 
+from app.core.security import hash_password, verify_password
 from app.core.security import hash_token
 
 
@@ -31,19 +32,23 @@ def totp_code(secret: str, *, for_time: float | None = None, period: int = 30, d
     return str(code % (10**digits)).zfill(digits)
 
 
-def verify_totp(secret: str, code: str, *, window: int = 1, for_time: float | None = None) -> bool:
+def verify_totp_step(secret: str, code: str, *, window: int = 1, for_time: float | None = None) -> int | None:
     cleaned = (code or "").strip().replace(" ", "")
     if not cleaned.isdigit() or len(cleaned) != 6:
-        return False
+        return None
     now = for_time if for_time is not None else time.time()
     for offset in range(-window, window + 1):
         try:
             expected = totp_code(secret, for_time=now + offset * 30)
         except Exception:
-            return False
+            return None
         if hmac.compare_digest(expected, cleaned):
-            return True
-    return False
+            return int(now + offset * 30) // 30
+    return None
+
+
+def verify_totp(secret: str, code: str, *, window: int = 1, for_time: float | None = None) -> bool:
+    return verify_totp_step(secret, code, window=window, for_time=for_time) is not None
 
 
 def provisioning_uri(secret: str, account_email: str, *, issuer: str = "PDFChat") -> str:
@@ -59,15 +64,20 @@ def generate_recovery_codes(count: int = 8) -> list[str]:
 
 
 def hash_recovery_codes(codes: list[str]) -> list[str]:
-    return [hash_token(code.strip().lower()) for code in codes]
+    return [hash_password(code.strip().lower()) for code in codes]
 
 
 def consume_recovery_code(hashed_codes: list[str], code: str) -> tuple[bool, list[str]]:
     """Verify and remove a recovery code. Returns (matched, remaining_hashes)."""
-    target = hash_token((code or "").strip().lower())
+    normalized = (code or "").strip().lower()
+    target = hash_token(normalized)
     remaining = list(hashed_codes or [])
     for idx, candidate in enumerate(remaining):
-        if hmac.compare_digest(candidate, target):
+        if candidate.startswith("$argon2"):
+            matched = verify_password(normalized, candidate)
+        else:
+            matched = hmac.compare_digest(candidate, target)
+        if matched:
             remaining.pop(idx)
             return True, remaining
     return False, remaining

@@ -71,8 +71,11 @@ def mfa_status(
 
 @router.post("/setup")
 def mfa_setup(
-    db: Session = Depends(get_db), user: User = Depends(get_current_user)
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
+    enforce_rate_limit(request, "mfa:setup", 10, 900, suffix=user.id)
     existing = db.get(UserMfa, user.id)
     if existing is not None and existing.enabled:
         raise HTTPException(status_code=409, detail="Two-factor authentication is already enabled.")

@@ -7,6 +7,7 @@ import { useToast } from "@/components/providers";
 import { SegmentedControl } from "@/components/ui/primitives";
 import {
   createSavedNote,
+  deleteQuiz,
   generateQuiz,
   generateWeakAreasQuiz,
   getQuizAttempt,
@@ -58,7 +59,7 @@ function QuizInner() {
   const [activeQuiz, setActiveQuiz] = useState<QuizSummary | null>(null);
 
   const [qIdx, setQIdx] = useState(0);
-  const [answers, setAnswers] = useState<Record<string, number>>({});
+  const [answers, setAnswers] = useState<Record<string, string | number>>({});
   const [checked, setChecked] = useState<boolean>(false);
   const [secondsLeft, setSecondsLeft] = useState(600);
   const [startTs, setStartTs] = useState<number>(Date.now());
@@ -176,7 +177,8 @@ function QuizInner() {
   };
 
   const currentQ = activeQuiz?.questions?.[qIdx];
-  const chosenIdx = currentQ ? answers[currentQ.id] : undefined;
+  const chosenValue = currentQ ? answers[currentQ.id] : undefined;
+  const chosenIdx = typeof chosenValue === "number" ? chosenValue : undefined;
   const totalQs = activeQuiz?.questions?.length || 1;
   const mm = String(Math.floor(secondsLeft / 60)).padStart(2, "0");
   const ss = String(secondsLeft % 60).padStart(2, "0");
@@ -267,35 +269,47 @@ function QuizInner() {
                   {currentQ.prompt}
                 </p>
 
-                <div className="space-y-2.5 pt-1">
-                  {currentQ.options.map((opt, idx) => {
-                    const selected = chosenIdx === idx;
-                    const letter = String.fromCharCode(65 + idx);
-                    return (
-                      <button
-                        key={idx}
-                        type="button"
-                        onClick={() => {
-                          setAnswers((p) => ({ ...p, [currentQ.id]: idx }));
-                          setChecked(true);
-                        }}
-                        className={cn(
-                          "flex w-full items-center gap-3 rounded-2xl px-4 py-3 text-left text-[13.5px] font-medium transition border",
-                          selected
-                            ? "bg-[var(--accent)] text-white border-transparent shadow-[0_4px_12px_rgba(0,122,255,0.25)]"
-                            : "bg-[var(--bg-secondary)] text-[var(--text-primary)] border-transparent hover:border-[var(--accent)]/40",
-                        )}
-                      >
-                        <span className={cn("font-bold", selected ? "text-white" : "text-[var(--text-tertiary)]")}>
-                          {letter}
-                        </span>
-                        <span className="flex-1 leading-snug">{opt}</span>
-                      </button>
-                    );
-                  })}
-                </div>
+                {currentQ.question_type === "short" ? (
+                  <div className="space-y-2 pt-1">
+                    <textarea
+                      rows={3}
+                      value={typeof chosenValue === "string" ? chosenValue : ""}
+                      onChange={(e) => setAnswers((p) => ({ ...p, [currentQ.id]: e.target.value.slice(0, 400) }))}
+                      placeholder="Type your answer…"
+                      className="ios-input w-full px-3.5 py-3 text-[14px]"
+                    />
+                  </div>
+                ) : (
+                  <div className="space-y-2.5 pt-1">
+                    {currentQ.options.map((opt, idx) => {
+                      const selected = chosenIdx === idx;
+                      const letter = currentQ.question_type === "tf" ? (idx === 0 ? "T" : "F") : String.fromCharCode(65 + idx);
+                      return (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => {
+                            setAnswers((p) => ({ ...p, [currentQ.id]: idx }));
+                            setChecked(true);
+                          }}
+                          className={cn(
+                            "flex w-full items-center gap-3 rounded-2xl px-4 py-3 text-left text-[13.5px] font-medium transition border",
+                            selected
+                              ? "bg-[var(--accent)] text-white border-transparent shadow-[0_4px_12px_rgba(0,122,255,0.25)]"
+                              : "bg-[var(--bg-secondary)] text-[var(--text-primary)] border-transparent hover:border-[var(--accent)]/40",
+                          )}
+                        >
+                          <span className={cn("font-bold", selected ? "text-white" : "text-[var(--text-tertiary)]")}>
+                            {letter}
+                          </span>
+                          <span className="flex-1 leading-snug">{opt}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
 
-                {checked && chosenIdx !== undefined && currentQ.correct_index >= 0 && (
+                {checked && chosenIdx !== undefined && currentQ.correct_index >= 0 && currentQ.question_type !== "short" && (
                   <div
                     className={cn(
                       "rounded-2xl px-4 py-3 text-[13px] leading-relaxed",
@@ -327,6 +341,10 @@ function QuizInner() {
                   >
                     Next question
                   </button>
+                ) : activeQuiz.status === "completed" ? (
+                  <span className="rounded-full bg-[var(--success-soft)] px-4 py-2 text-[12.5px] font-semibold text-[var(--success)]">
+                    Already submitted
+                  </span>
                 ) : (
                   <button
                     onClick={handleSubmit}
@@ -389,6 +407,28 @@ function QuizInner() {
                     </div>
                   ))}
                 </div>
+
+                {(latestAttempt.review_details || []).length > 0 ? (
+                  <div className="mt-6 space-y-2">
+                    <h3 className="text-[13.5px] font-bold">Answer review</h3>
+                    <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
+                      {(latestAttempt.review_details || []).map((item, idx) => (
+                        <details key={item.id || idx} className="rounded-2xl bg-[var(--bg-secondary)] px-3.5 py-2.5 text-[12.5px]">
+                          <summary className="flex cursor-pointer list-none items-center justify-between gap-2 font-semibold">
+                            <span className="truncate">{idx + 1}. {item.question}</span>
+                            <span className={item.is_correct ? "text-[var(--success)]" : "text-[var(--danger)]"}>{item.is_correct ? "Correct" : "Wrong"}</span>
+                          </summary>
+                          <div className="mt-1.5 space-y-1 text-[var(--text-secondary)]">
+                            {item.selected_answer ? <p>Your answer: {item.selected_answer}</p> : <p>No answer submitted</p>}
+                            <p>Correct answer: {item.correct_answer}</p>
+                            {item.explanation ? <p>{item.explanation}</p> : null}
+                            {item.source_page ? <p className="text-[11.5px] text-[var(--text-tertiary)]">Source: {item.source_document || "Document"}, p.{item.source_page}</p> : null}
+                          </div>
+                        </details>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
               </div>
 
               <div className="flex flex-wrap gap-2.5 pt-2">
@@ -426,16 +466,37 @@ function QuizInner() {
       {quizzes.length > 1 && (
         <div className="flex items-center gap-2 overflow-x-auto pb-1">
           {quizzes.map((q) => (
-            <button
-              key={q.id}
-              onClick={() => loadQuiz(q.id)}
-              className={cn(
-                "shrink-0 rounded-full px-3.5 py-1.5 text-[12px] font-semibold border transition",
-                activeQuiz?.id === q.id ? "bg-[var(--accent)] text-white border-transparent" : "bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--separator)]",
-              )}
-            >
-              {q.title} {q.latest_score != null ? `· ${q.latest_score}%` : ""}
-            </button>
+            <div key={q.id} className="flex shrink-0 items-center gap-1 rounded-full border border-[var(--separator)] bg-[var(--bg-surface)] pr-1">
+              <button
+                onClick={() => loadQuiz(q.id)}
+                className={cn(
+                  "rounded-full px-3.5 py-1.5 text-[12px] font-semibold transition",
+                  activeQuiz?.id === q.id ? "bg-[var(--accent)] text-white" : "text-[var(--text-secondary)]",
+                )}
+              >
+                {q.title} {q.latest_score != null ? `· ${q.latest_score}%` : ""}
+              </button>
+              <button
+                onClick={async () => {
+                  if (!window.confirm(`Delete quiz “${q.title}”?`)) return;
+                  try {
+                    await deleteQuiz(q.id);
+                    setQuizzes((prev) => prev.filter((item) => item.id !== q.id));
+                    if (activeQuiz?.id === q.id) {
+                      setActiveQuiz(null);
+                      setLatestAttempt(null);
+                    }
+                    toast("Quiz deleted", "info");
+                  } catch (err) {
+                    toast((err as Error).message, "error");
+                  }
+                }}
+                className="rounded-full px-1.5 py-1 text-[11px] text-[var(--text-tertiary)] hover:text-[var(--danger)]"
+                title="Delete quiz"
+              >
+                ×
+              </button>
+            </div>
           ))}
         </div>
       )}

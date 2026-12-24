@@ -45,3 +45,40 @@ def test_qa_bank_generate_relabel_export_delete(client):
     deleted = user.delete(f"/api/v1/qa/{bank['id']}", headers=headers(user))
     assert deleted.status_code == 200
     assert user.get(f"/api/v1/qa/{bank['id']}", headers=headers(user)).status_code == 404
+
+
+def test_qa_style_and_quiz_from_bank(client):
+    user = new_client()
+    register(user, "qastyle")
+    pdf = make_pdf(
+        [
+            ("Helios Solar Project", "The Helios solar project budget is $42 million and it launched in June 2024."),
+            ("Nimbus Wind Farm", "The Nimbus wind farm has 18 turbines and costs $18 million to operate."),
+        ]
+    )
+    doc = upload_one(user, "qa-style.pdf", pdf)
+    generated = user.post(
+        "/api/v1/qa/generate",
+        json={"document_ids": [doc["id"]], "style": "short", "max_items": 6},
+        headers=headers(user),
+    )
+    assert generated.status_code == 201, generated.text
+    bank = generated.json()["bank"]
+    assert bank["style"] == "short"
+    assert bank["items"] and len(bank["items"][0]["answer"]) <= 160
+
+    quiz = user.post(f"/api/v1/qa/{bank['id']}/quiz", headers=headers(user))
+    assert quiz.status_code == 201, quiz.text
+    attempt = quiz.json()
+    assert attempt["total_questions"] == len(bank["items"])
+    assert attempt["questions"] and attempt["questions"][0]["question_type"] == "short_answer"
+
+    # Grade a correct answer from the bank to verify the generated quiz is functional.
+    answers = {item["id"]: item["answer"] for item in bank["items"]}
+    result = user.post(
+        f"/api/v1/quiz/{attempt['quiz_id']}/submit",
+        json={"answers": answers},
+        headers=headers(user),
+    )
+    assert result.status_code == 200, result.text
+    assert result.json()["score"] >= 1

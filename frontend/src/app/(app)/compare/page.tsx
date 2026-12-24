@@ -1,0 +1,142 @@
+"use client";
+
+import React, { useEffect, useState } from "react";
+import Link from "next/link";
+import { GitCompareArrows, Loader2 } from "lucide-react";
+import { useToast } from "@/components/providers";
+import { EmptyState } from "@/components/ui/primitives";
+import { compareDocuments, downloadCompareExport, listDocuments } from "@/lib/backend";
+import type { PdfDocument } from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+export default function ComparePage() {
+  const { toast } = useToast();
+  const [docs, setDocs] = useState<PdfDocument[]>([]);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [matrix, setMatrix] = useState<Record<string, unknown> | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    listDocuments({ status: "ready" }).then((res) => setDocs(res.documents)).catch(() => {});
+  }, []);
+
+  const toggle = (id: string) =>
+    setSelected((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : prev.length >= 5 ? prev : [...prev, id],
+    );
+
+  const run = async () => {
+    if (selected.length < 2) {
+      setError("Choose between 2 and 5 ready PDFs.");
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await compareDocuments(selected);
+      setMatrix(res);
+    } catch (err) {
+      setError((err as Error).message || "Comparison failed.");
+      setMatrix(null);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const exportMatrix = async (format: "md" | "csv" | "pdf") => {
+    try {
+      await downloadCompareExport(selected, undefined, format);
+    } catch (err) {
+      toast((err as Error).message, "error");
+    }
+  };
+
+  const rows = (matrix?.rows as Array<Record<string, unknown>>) || [];
+  const matrixDocs = (matrix?.documents as Array<Record<string, unknown>>) || [];
+
+  return (
+    <div className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-7 lg:px-8 space-y-5">
+      <div>
+        <h1 className="text-[32px] sm:text-[36px] font-bold tracking-[-0.03em] leading-tight">Document Comparison</h1>
+        <p className="mt-0.5 text-[14px] text-[var(--text-secondary)]">
+          Compare 2–5 PDFs side by side with page citations. Requires the <code>document_compare</code> feature flag.
+        </p>
+      </div>
+      {docs.length === 0 ? (
+        <EmptyState icon={<GitCompareArrows className="h-6 w-6" />} title="No ready PDFs" description="Upload and index at least two PDFs to compare them." />
+      ) : (
+        <div className="ios-card p-4 space-y-3">
+          <div className="flex flex-wrap gap-2">
+            {docs.map((doc) => {
+              const active = selected.includes(doc.id);
+              return (
+                <button
+                  key={doc.id}
+                  onClick={() => toggle(doc.id)}
+                  className={cn(
+                    "rounded-full border px-3.5 py-1.5 text-[12.5px] font-semibold transition",
+                    active ? "bg-[var(--accent)] text-white border-transparent" : "bg-[var(--bg-secondary)] text-[var(--text-secondary)] border-[var(--separator)]",
+                  )}
+                >
+                  {doc.title}
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button onClick={() => void run()} disabled={loading} className="ios-btn-primary inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-[13px]">
+              {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              Compare {selected.length} PDFs
+            </button>
+            {matrix ? (
+              <>
+                {(["md", "csv", "pdf"] as const).map((fmt) => (
+                  <button key={fmt} onClick={() => void exportMatrix(fmt)} className="ios-btn-secondary rounded-full px-4 py-2 text-[12.5px] font-semibold">
+                    Export {fmt.toUpperCase()}
+                  </button>
+                ))}
+              </>
+            ) : null}
+          </div>
+          {error ? (
+            <p className="text-[13px] font-medium text-[var(--danger)]">
+              {error} {error.toLowerCase().includes("disabled") ? <Link href="/admin/system" className="underline">Open Admin → System to enable it.</Link> : null}
+            </p>
+          ) : null}
+        </div>
+      )}
+      {matrix && rows.length > 0 ? (
+        <div className="ios-card overflow-x-auto">
+          <table className="w-full min-w-[720px] text-left text-[13px]">
+            <thead>
+              <tr className="border-b border-[var(--separator)] text-[11px] uppercase tracking-wider text-[var(--text-tertiary)]">
+                <th className="px-4 py-3">Criterion</th>
+                {matrixDocs.map((doc) => (
+                  <th key={String(doc.id)} className="px-4 py-3">{String(doc.title || "")}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--separator)]">
+              {rows.map((row, idx) => (
+                <tr key={idx} className="align-top">
+                  <td className="px-4 py-3 font-semibold">{String(row.criterion || "")}</td>
+                  {((row.cells as Array<Record<string, unknown>>) || []).map((cell, cIdx) => (
+                    <td key={cIdx} className="px-4 py-3 text-[var(--text-secondary)]">
+                      {String(cell.text || "")}
+                      {cell.citation ? (
+                        <span className="mt-1 block text-[11px] font-semibold text-[var(--accent)]">
+                          p.{String((cell.citation as Record<string, unknown>).page_number ?? "?")}
+                        </span>
+                      ) : null}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+    </div>
+  );
+}

@@ -9,15 +9,19 @@ export interface UserPreferences {
   density: "comfortable" | "compact";
 }
 
+export type UserRole = "user" | "moderator" | "admin" | "super_admin";
+
 export interface User {
   id: string;
   email: string;
   full_name: string;
   avatar_url?: string | null;
   auth_provider: string;
-  role?: "user" | "admin";
+  role?: UserRole;
   status?: "active" | "suspended";
   has_password: boolean;
+  force_password_reset?: boolean;
+  email_verified?: boolean;
   preferences: UserPreferences;
   storage_quota_b: number;
   created_at: string;
@@ -50,6 +54,7 @@ export interface PdfDocument {
   chunk_count?: number;
   word_count?: number;
   is_scanned?: boolean;
+  requires_password?: boolean;
   status: "queued" | "parsing" | "ocr" | "indexing" | "ready" | "failed";
   progress_pct?: number;
   error_message?: string | null;
@@ -158,10 +163,11 @@ export interface DashboardSummary {
 
 export interface UploadResult {
   file_name: string;
-  status: "ready" | "duplicate" | "failed" | "error";
+  status: "ready" | "duplicate" | "failed" | "error" | "processing";
   document_id?: string;
   is_scanned?: boolean;
   error?: string;
+  error_code?: string | null;
   document?: PdfDocument;
 }
 
@@ -210,7 +216,7 @@ export interface QuizQuestion {
   document_id?: string | null;
   document_name: string;
   page_number: number;
-  question_type: "mcq" | "tf";
+  question_type: "mcq" | "tf" | "short";
   prompt: string;
   options: string[];
   correct_index: number;
@@ -232,6 +238,7 @@ export interface QuizSummary {
   time_limit_sec: number;
   is_pinned: boolean;
   created_at: string;
+  status?: string;
   latest_score?: number | null;
   latest_passed?: boolean | null;
   attempt_count?: number;
@@ -260,6 +267,16 @@ export interface QuizAttempt {
   time_taken_sec: number;
   page_breakdown: PageBreakdown[];
   review?: QuizQuestion[];
+  review_details?: Array<{
+    id: string;
+    question: string;
+    selected_answer?: string | null;
+    correct_answer?: string;
+    is_correct: boolean;
+    explanation?: string;
+    source_page?: number | null;
+    source_document?: string | null;
+  }>;
   created_at: string;
 }
 
@@ -297,7 +314,7 @@ export interface AdminUserRow {
   email: string;
   full_name: string;
   auth_provider: string;
-  role: "user" | "admin";
+  role: UserRole;
   status: "active" | "suspended";
   storage_quota_b: number;
   storage_used_b: number;

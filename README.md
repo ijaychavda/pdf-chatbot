@@ -105,6 +105,15 @@ Settings are read from environment variables or `.env` files at the repository r
 | `STORAGE_BACKEND` | `local` | `local` or `s3` |
 | `OAUTH_GOOGLE_CLIENT_ID` / `OAUTH_GOOGLE_CLIENT_SECRET` | empty | Optional Google OAuth (scaffolded, not wired end-to-end) |
 
+## New Apple-style frontend
+
+The `frontend/` directory is the new Apple HIG-inspired UI backed by this repo's FastAPI API:
+- Auth pages: login (password, Google OAuth, optional Firebase Google sign-in), signup with invite support, forgot/reset password, email verification.
+- Workspace pages: dashboard, library (multi-format upload, processing polling, password-protected PDF unlock), chat (SSE streaming + PDF viewer + citations), global search, compare, All Q&A extraction, quiz, flashcards, study analytics, history, saved notes/share links, workspaces, developer API keys/webhooks, settings (change password, preferences, sessions, delete account).
+- Admin console: overview, users/quotas/roles, system limits, audit preview, document_compare feature flag.
+
+Firebase Authentication is scaffolded and ready for keys — see [docs/FIREBASE_AUTH_SETUP.md](docs/FIREBASE_AUTH_SETUP.md) and `frontend/.env.example` / `backend/.env.example`.
+
 ## Quiz generator
 
 - Questions are **generated locally** from your indexed PDF chunks — no API key needed — and every question carries a source document + page citation.
