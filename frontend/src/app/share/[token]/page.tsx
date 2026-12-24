@@ -112,7 +112,6 @@ function ShareInner() {
                 {((resource.messages as ShareMessage[]) || []).map((msg) => (
                   <div key={msg.id} className={msg.role === "user" ? "ml-auto max-w-[85%] rounded-2xl bg-[var(--accent)] px-4 py-2 text-[14px] text-white" : "max-w-[92%] rounded-2xl bg-[var(--bg-secondary)] px-4 py-3"}>
                     {msg.role === "user" ? msg.content : <MessageMarkdown content={msg.content} />}
-                    {Array.isArray(resource.citations) && null}
                   </div>
                 ))}
               </div>

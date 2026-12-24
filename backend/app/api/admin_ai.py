@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import shutil
+import time
 from datetime import timedelta
 from typing import Any, Literal
 
@@ -10,7 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_admin
+from app.api.deps import enforce_rate_limit, require_admin
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.storage import LocalStorage, get_storage
@@ -33,7 +34,15 @@ from app.models import (
 )
 from app.serializers import iso
 from app.services.audit import record_audit
-from app.services.embeddings import get_embedder, reset_embedder
+from app.services.embeddings import (
+    EmbeddingProviderError,
+    ProviderEmbedder,
+    get_embedder,
+    redact_secrets,
+    reset_embedder,
+    stored_vector_dimension,
+)
+from app.services.ingestion import PROCESSING_STATUSES, ingestion_manager
 from app.services.limits import today_utc
 from app.services.llm import get_llm, reset_llm
 from app.services.retrieval import retrieve_diagnostics
@@ -199,18 +208,72 @@ def test_connection(
             "message": "LLM configuration looks complete." if ok else "Set base URL, API key, and model to enable the LLM provider.",
         }
     if kind == "embedding":
-        ok = bool(
-            (settings.embedding_base_url or settings.llm_base_url)
-            and (settings.embedding_api_key or settings.llm_api_key)
-            and settings.embedding_model
-        )
-        if not ok and getattr(settings, "embedding_backend", "hash") == "local_model":
-            ok = bool(getattr(settings, "local_embedding_model", ""))
+        base = settings.embedding_base_url or settings.llm_base_url
+        key = settings.embedding_api_key or settings.llm_api_key
+        if not (base and key and settings.embedding_model):
+            if getattr(settings, "embedding_backend", "hash") == "local_model" and getattr(
+                settings, "local_embedding_model", ""
+            ):
+                return {
+                    "ok": True,
+                    "kind": kind,
+                    "model": settings.local_embedding_model,
+                    "message": "Local sentence-transformers embedding model is configured.",
+                }
+            return {
+                "ok": False,
+                "kind": kind,
+                "model": settings.embedding_model or "local-hash-v1",
+                "message": "Set embedding credentials/model, or keep the local hash embedder.",
+            }
+        started = time.perf_counter()
+        try:
+            probe = ProviderEmbedder(timeout=10.0, max_retries=0)
+            probe.embed_query("connection test")
+            probe.embed_documents(["connection test"])
+        except EmbeddingProviderError as exc:
+            return {
+                "ok": False,
+                "kind": kind,
+                "model": settings.embedding_model,
+                "latency_ms": int((time.perf_counter() - started) * 1000),
+                "message": str(exc),
+            }
+        except Exception as exc:  # network/TLS/client construction failures
+            return {
+                "ok": False,
+                "kind": kind,
+                "model": settings.embedding_model,
+                "latency_ms": int((time.perf_counter() - started) * 1000),
+                "message": f"Embedding provider call failed: {redact_secrets(' '.join(str(exc).split()))[:240]}",
+            }
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        warnings: list[str] = []
+        if probe.native_dim and probe.native_dim < settings.embedding_dim:
+            warnings.append(
+                f"Model returns {probe.native_dim} dims; vectors are zero-padded to EMBEDDING_DIM={settings.embedding_dim}. "
+                f"Set EMBEDDING_DIM={probe.native_dim} on a new database to save storage."
+            )
+        stored_dim = stored_vector_dimension(db) if settings.is_postgres else None
+        if stored_dim is not None and stored_dim != settings.embedding_dim:
+            warnings.append(
+                f"Database column is vector({stored_dim}) but EMBEDDING_DIM={settings.embedding_dim}; "
+                f"run scripts/reembed_with_new_dimension.py --dimension {settings.embedding_dim}."
+            )
+        message = "Embedding provider responded." + (" " + " ".join(warnings) if warnings else "")
         return {
-            "ok": ok,
+            "ok": True,
             "kind": kind,
-            "model": settings.embedding_model or getattr(settings, "local_embedding_model", "") or "local-hash-v1",
-            "message": "Embedding configuration looks complete." if ok else "Set embedding credentials/model, or keep the local hash embedder.",
+            "model": settings.embedding_model,
+            "model_id": probe.model_id,
+            "native_dimension": probe.native_dim,
+            "configured_dimension": settings.embedding_dim,
+            "stored_dimension": stored_dim,
+            "dimensions_param_accepted": probe.dimensions_supported,
+            "input_type_sent": probe.input_type_enabled,
+            "truncate": probe.truncate or None,
+            "latency_ms": latency_ms,
+            "message": message,
         }
     ocr_ok = bool(shutil.which("tesseract") or settings.ocr_provider_enabled)
     return {
@@ -218,6 +281,60 @@ def test_connection(
         "kind": kind,
         "model": settings.ocr_model or ("tesseract" if shutil.which("tesseract") else None),
         "message": "OCR is available." if ocr_ok else "Install Tesseract or configure an OCR vision model.",
+    }
+
+
+@router.post("/embeddings/reindex-stale")
+def reindex_stale_embeddings(
+    request: Request,
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_admin),
+) -> dict[str, Any]:
+    """Queue re-indexing for every ready document whose vectors use another embedding spec."""
+    enforce_rate_limit(request, "admin:embeddings:reindex", 10, 3600, suffix=actor.id)
+    active_model = get_embedder().model_id
+    stale_chunk_docs = select(DocumentChunk.document_id).where(
+        or_(DocumentChunk.embedding_model.is_(None), DocumentChunk.embedding_model != active_model)
+    )
+    docs = list(
+        db.scalars(
+            select(Document)
+            .where(
+                Document.status == "ready",
+                or_(
+                    Document.embedding_model.is_(None),
+                    Document.embedding_model != active_model,
+                    Document.id.in_(stale_chunk_docs),
+                ),
+            )
+            .order_by(Document.created_at.asc())
+        ).all()
+    )
+    queued: list[str] = []
+    skipped = 0
+    for doc in docs:
+        if doc.status in PROCESSING_STATUSES or doc.requires_password:
+            skipped += 1
+            continue
+        if ingestion_manager.enqueue(doc.id):
+            queued.append(doc.id)
+        else:
+            skipped += 1
+    record_audit(
+        db,
+        actor=actor,
+        action="embeddings.reindex_stale",
+        target_type="embeddings",
+        target_id="all",
+        request=request,
+        after={"queued": len(queued), "skipped": skipped, "active_model": active_model},
+    )
+    db.commit()
+    return {
+        "queued": len(queued),
+        "skipped": skipped,
+        "active_model": active_model,
+        "queued_document_ids": queued[:200],
     }
 
 
@@ -621,6 +738,20 @@ def system_health_detail(
             "mode": settings.embedding_mode,
             "stale_chunks": stale_chunks,
             "stale_documents": stale_docs,
+            "configured_dimension": settings.embedding_dim,
+            "stored_dimension": stored_vector_dimension(db) if settings.is_postgres else None,
+            "input_type_enabled": bool(getattr(settings, "embedding_input_type", False)),
+            "truncate": settings.embedding_truncate or None,
+        },
+        "reranker": {
+            "enabled": bool(settings.reranker_enabled),
+            "backend": settings.reranker_backend if settings.reranker_enabled else "none",
+            "model": (
+                settings.reranker_model
+                or ("nvidia/llama-3.2-nv-rerankqa-1b-v2" if settings.reranker_backend == "provider" else "cross-encoder/ms-marco-MiniLM-L-6-v2")
+            )
+            if settings.reranker_enabled
+            else None,
         },
         "counts": counts,
         "settings": safe_settings,
@@ -633,6 +764,20 @@ def system_health_detail(
             "stale_chunks": stale_chunks,
             "stale_documents": stale_docs,
             "needs_reindex": stale_chunks > 0 or stale_docs > 0,
+            "configured_dimension": settings.embedding_dim,
+            "stored_dimension": stored_vector_dimension(db) if settings.is_postgres else None,
+            "input_type_enabled": bool(getattr(settings, "embedding_input_type", False)),
+            "truncate": settings.embedding_truncate or None,
+        },
+        "reranker": {
+            "enabled": bool(settings.reranker_enabled),
+            "backend": settings.reranker_backend if settings.reranker_enabled else "none",
+            "model": (
+                settings.reranker_model
+                or ("nvidia/llama-3.2-nv-rerankqa-1b-v2" if settings.reranker_backend == "provider" else "cross-encoder/ms-marco-MiniLM-L-6-v2")
+            )
+            if settings.reranker_enabled
+            else None,
         },
         "storage": {
             "backend": settings.storage_backend,

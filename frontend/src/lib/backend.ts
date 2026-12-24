@@ -1,6 +1,8 @@
 import { apiDownload, apiFetch, ApiError } from "@/lib/api";
 import type {
+  AdminEmbeddingStatus,
   AdminOverview,
+  AdminRerankerStatus,
   AdminSystemData,
   AdminUserRow,
   AuditLogRow,
@@ -1374,7 +1376,7 @@ export async function getAdminOverview(): Promise<AdminOverview> {
       total_users: Number(overview.users?.total || 0),
       total_docs: Number(overview.documents?.total || 0),
       total_storage_b: Number(overview.storage?.used_bytes || 0),
-      uptime_pct: system.status === "ok" ? "99.9%" : "Degraded",
+      uptime_pct: system.status === "ok" ? "Healthy" : "Degraded",
       avg_ttft_s: Number(ai.avg_latency_ms ? (Number(ai.avg_latency_ms) / 1000).toFixed(2) : 0),
       total_queries: Number(overview.content?.messages || 0),
       total_quiz_attempts: Number(ai.quizzes_total || 0),
@@ -1462,10 +1464,14 @@ function settingsMap(items: Array<Record<string, unknown>>): Record<string, unkn
 }
 
 export async function getAdminSystem(): Promise<AdminSystemData> {
-  const [settingsRes, providers, logsRes] = await Promise.all([
+  const [settingsRes, providers, logsRes, healthRes] = await Promise.all([
     apiFetch<{ items: Array<Record<string, unknown>> }>(`${API}/admin/settings`),
     apiFetch<{ google: boolean }>(`${API}/auth/providers`).catch(() => ({ google: false })),
     apiFetch<{ items: Array<Record<string, unknown>> }>(`${API}/admin/audit-logs?limit=6`).catch(() => ({ items: [] })),
+    apiFetch<{
+      embeddings?: AdminEmbeddingStatus;
+      reranker?: AdminRerankerStatus | null;
+    }>(`${API}/admin/system/health-detail`).catch(() => null),
   ]);
   const map = settingsMap(settingsRes.items || []);
   const llmModel = String(map.llm_model || "");
@@ -1484,9 +1490,24 @@ export async function getAdminSystem(): Promise<AdminSystemData> {
       created_at: String(log.created_at || new Date().toISOString()),
     };
   });
+  const rawEmbedding = healthRes?.embeddings ?? null;
+  const embedding_status: AdminEmbeddingStatus | null = rawEmbedding
+    ? {
+        ...rawEmbedding,
+        stale_chunks: Number(rawEmbedding.stale_chunks ?? 0),
+        stale_documents: Number(rawEmbedding.stale_documents ?? 0),
+        needs_reindex: Boolean(
+          rawEmbedding.needs_reindex ?? (Number(rawEmbedding.stale_chunks ?? 0) > 0 || Number(rawEmbedding.stale_documents ?? 0) > 0),
+        ),
+      }
+    : null;
   return {
     synthesizer,
-    embedding_backend: String(map.embedding_backend || map.embedding_model || "local"),
+    embedding_backend:
+      embedding_status?.active_model || String(map.embedding_model || map.embedding_backend || "local"),
+    embedding_mode: embedding_status?.mode || String(map.embedding_backend || "local"),
+    embedding_status,
+    reranker_status: healthRes?.reranker ?? null,
     google_oauth_configured: Boolean(providers.google),
     google_redirect_uri:
       typeof window !== "undefined" ? `${window.location.origin}/auth/callback/google` : "",
@@ -1495,6 +1516,61 @@ export async function getAdminSystem(): Promise<AdminSystemData> {
     storage_quota_mb: Number(map.default_storage_quota_mb || 500),
     audit_logs,
   };
+}
+
+export async function reindexStaleEmbeddings(): Promise<{
+  queued: number;
+  skipped: number;
+  active_model: string;
+}> {
+  return apiFetch(`${API}/admin/embeddings/reindex-stale`, { method: "POST" });
+}
+
+export interface RagPlaygroundChunk {
+  chunk_id: string;
+  document_id: string;
+  document_name: string;
+  chunk_index?: number;
+  page: number;
+  section: string | null;
+  snippet: string;
+  dense_score: number;
+  dense_rank: number | null;
+  keyword_score: number;
+  keyword_rank: number | null;
+  rrf_score: number;
+  coverage: number;
+  score: number;
+  rerank_score: number | null;
+}
+
+export interface RagPlaygroundResult {
+  query: string;
+  sufficient_evidence: boolean;
+  refusal: boolean;
+  refusal_decision: string;
+  best_dense: number;
+  best_keyword: number;
+  best_coverage: number;
+  keyword_hit: boolean;
+  terms: string[];
+  embedding_model?: string;
+  reranker?: { enabled: boolean; backend: string };
+  document_ids: string[];
+  user_id: string;
+  results: RagPlaygroundChunk[];
+}
+
+export async function runRagPlayground(payload: {
+  query: string;
+  document_ids?: string[];
+  user_id?: string;
+  top_n?: number;
+}): Promise<RagPlaygroundResult> {
+  return apiFetch<RagPlaygroundResult>(`${API}/admin/rag/playground`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
 }
 
 export async function updateAdminSystem(payload: {

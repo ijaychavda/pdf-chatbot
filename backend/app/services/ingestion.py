@@ -12,7 +12,7 @@ from app.core.db import session_scope
 from app.core.storage import get_storage
 from app.models import Document, DocumentChunk, IngestionJob, User, utcnow
 from app.services.document_insights import build_insights
-from app.services.embeddings import get_embedder
+from app.services.embeddings import EmbeddingProviderError, get_embedder, stored_vector_dimension
 from app.services.limits import increment_usage, resolve_user_limits
 from app.services.parsers import parse_file
 from app.services.pdf_parser import (
@@ -249,6 +249,15 @@ class IngestionManager:
             title = doc.title
             storage_key = doc.storage_key
             try:
+                embedder = get_embedder()
+                if get_settings().is_postgres:
+                    stored_dim = stored_vector_dimension(db)
+                    if stored_dim is not None and stored_dim != int(embedder.dim):
+                        raise EmbeddingProviderError(
+                            f"The database stores vector({stored_dim}) embeddings but the active embedder produces "
+                            f"{embedder.dim}-dimension vectors. Run scripts/reembed_with_new_dimension.py "
+                            f"--dimension {embedder.dim} and reindex your documents."
+                        )
                 data = get_storage().read(storage_key)
                 last_progress = {"at": 0.0}
 
@@ -306,7 +315,6 @@ class IngestionManager:
                 doc.insights_json = insights["insights_json"]
                 doc.starter_questions = insights["starter_questions"]
 
-                embedder = get_embedder()
                 texts = [
                     _embedding_text(title, chunk.section_title, chunk.page_number, chunk.content)
                     for chunk in chunks
@@ -393,6 +401,8 @@ class IngestionManager:
             except PdfOcrRequired as exc:
                 self._fail(db, doc, job, str(exc), requires_password=bool(doc.requires_password))
             except PdfError as exc:
+                self._fail(db, doc, job, str(exc), requires_password=bool(doc.requires_password))
+            except EmbeddingProviderError as exc:
                 self._fail(db, doc, job, str(exc), requires_password=bool(doc.requires_password))
             except Exception:
                 logger.exception("Unexpected ingestion failure for document %s", document_id)

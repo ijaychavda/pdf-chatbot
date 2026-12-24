@@ -131,14 +131,14 @@ export default function AdminOverviewPage() {
               <p className="mt-2.5 text-[12px] text-[var(--text-tertiary)]">Parsed cleanly with PyMuPDF</p>
             </div>
             <div className="ios-card p-5">
-              <p className="text-[12px] font-medium text-[var(--text-secondary)]">Uptime</p>
+              <p className="text-[12px] font-medium text-[var(--text-secondary)]">System health</p>
               <p className="mt-2 text-[32px] font-bold tracking-tight tabular-nums leading-none">{data.kpis.uptime_pct}</p>
-              <p className="mt-2.5 text-[12px] font-semibold text-[var(--success)]">Rolling 30 days</p>
+              <p className="mt-2.5 text-[12px] font-semibold text-[var(--success)]">API, database and storage</p>
             </div>
             <div className="ios-card p-5">
-              <p className="text-[12px] font-medium text-[var(--text-secondary)]">Avg TTFT</p>
+              <p className="text-[12px] font-medium text-[var(--text-secondary)]">Avg response latency</p>
               <p className="mt-2 text-[32px] font-bold tracking-tight tabular-nums leading-none">{data.kpis.avg_ttft_s}s</p>
-              <p className="mt-2.5 text-[12px] text-[var(--text-tertiary)]">Time to first token, p50</p>
+              <p className="mt-2.5 text-[12px] text-[var(--text-tertiary)]">End-to-end chat response time</p>
             </div>
           </div>
 

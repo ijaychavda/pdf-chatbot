@@ -40,6 +40,7 @@ def _job_out(job: IngestionJob, doc: Document | None, owner: User | None) -> dic
         "document_title": doc.title if doc else None,
         "document_original_name": doc.original_name if doc else None,
         "document_status": doc.status if doc else None,
+        "page_count": doc.page_count if doc else None,
         "owner": {"id": owner.id, "email": owner.email, "full_name": owner.full_name} if owner else None,
         "owner_id": job.user_id,
         "stage": job.stage,

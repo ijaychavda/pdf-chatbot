@@ -17,6 +17,9 @@ _request_counts: dict[tuple[str, str, int], int] = defaultdict(int)
 _request_durations: dict[tuple[str, str], float] = defaultdict(float)
 _request_duration_counts: dict[tuple[str, str], int] = defaultdict(int)
 _error_counts: dict[str, int] = defaultdict(int)
+_rag_operations: dict[tuple[str, str], int] = defaultdict(int)
+_rag_durations: dict[tuple[str, str], float] = defaultdict(float)
+_rag_events: dict[str, int] = defaultdict(int)
 
 
 def normalize_metric_path(path: str) -> str:
@@ -45,12 +48,28 @@ def observe_request(method: str, path: str, status_code: int, duration: float) -
             _error_counts[path] += 1
 
 
+def observe_operation(name: str, duration: float, outcome: str = "ok") -> None:
+    """Record one timed RAG pipeline operation (embedding, retrieval, rerank, ...)."""
+    with _lock:
+        _rag_operations[(name, outcome)] += 1
+        _rag_durations[(name, outcome)] += float(duration)
+
+
+def record_event(name: str, amount: int = 1) -> None:
+    """Increment a RAG pipeline counter (refusals, provider fallbacks, ...)."""
+    with _lock:
+        _rag_events[name] += int(amount)
+
+
 def reset_metrics() -> None:
     with _lock:
         _request_counts.clear()
         _request_durations.clear()
         _request_duration_counts.clear()
         _error_counts.clear()
+        _rag_operations.clear()
+        _rag_durations.clear()
+        _rag_events.clear()
 
 
 def _escape_label(value: str) -> str:
@@ -62,6 +81,9 @@ def render_prometheus() -> str:
         counts = dict(_request_counts)
         durations = dict(_request_durations)
         errors = dict(_error_counts)
+        ops = dict(_rag_operations)
+        op_durations = dict(_rag_durations)
+        events = dict(_rag_events)
     lines = [
         "# HELP pdfchat_http_requests_total Total HTTP requests processed.",
         "# TYPE pdfchat_http_requests_total counter",
@@ -100,6 +122,34 @@ def render_prometheus() -> str:
     )
     for path, count in sorted(errors.items()):
         lines.append(f'pdfchat_http_errors_total{{path="{_escape_label(path)}"}} {count}')
+    lines.extend(
+        [
+            "# HELP pdfchat_rag_operation_seconds_sum Total time spent in RAG pipeline operations.",
+            "# TYPE pdfchat_rag_operation_seconds_sum counter",
+        ]
+    )
+    for (name, outcome), total in sorted(op_durations.items()):
+        lines.append(
+            f'pdfchat_rag_operation_seconds_sum{{operation="{_escape_label(name)}",outcome="{_escape_label(outcome)}"}} {total:.6f}'
+        )
+    lines.extend(
+        [
+            "# HELP pdfchat_rag_operation_seconds_count Number of RAG pipeline operations.",
+            "# TYPE pdfchat_rag_operation_seconds_count counter",
+        ]
+    )
+    for (name, outcome), count in sorted(ops.items()):
+        lines.append(
+            f'pdfchat_rag_operation_seconds_count{{operation="{_escape_label(name)}",outcome="{_escape_label(outcome)}"}} {count}'
+        )
+    lines.extend(
+        [
+            "# HELP pdfchat_rag_events_total RAG pipeline events (refusals, provider fallbacks, ...).",
+            "# TYPE pdfchat_rag_events_total counter",
+        ]
+    )
+    for event, count in sorted(events.items()):
+        lines.append(f'pdfchat_rag_events_total{{event="{_escape_label(event)}"}} {count}')
     return "\n".join(lines) + "\n"
 
 

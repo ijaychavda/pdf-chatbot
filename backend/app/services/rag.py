@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.db import SessionLocal
+from app.core.observability import record_event
 from app.models import (
     Conversation,
     ConversationDocument,
@@ -23,9 +24,10 @@ from app.models import (
 )
 from app.schemas import Preferences
 from app.services.access import accessible_documents_clause
+from app.services.embeddings import get_embedder
 from app.services.limits import increment_usage, refund_daily_limit
 from app.services.llm import LLMError, get_llm
-from app.services.retrieval import RetrievedChunk, retrieve
+from app.services.retrieval import RetrievedChunk, RetrievalResult, expand_neighbor_context, retrieve
 from app.services.text import (
     content_terms,
     count_tokens,
@@ -207,16 +209,37 @@ def build_provider_messages(
     question: str,
     general_mode: bool = False,
 ) -> list[dict[str, str]]:
+    settings = get_settings()
+    budget_tokens = max(400, int(getattr(settings, "rag_context_token_budget", 6000) or 6000))
+    remaining_tokens = budget_tokens
     context_blocks: list[str] = []
     for num, src in enumerate(sources, start=1):
-        body = _sanitize_prompt_value(src.content.strip())
-        if len(body) > 2200:
-            body = body[:2200].rstrip() + "…"
+        if remaining_tokens <= 0 and context_blocks:
+            break
         doc_name = _sanitize_prompt_value(src.document_name)
         section = _sanitize_prompt_value(src.section_title or "General")
-        context_blocks.append(
-            f"[{num}] Document: {doc_name} | Page: {src.page_number} | Section: {section}\n{body}"
-        )
+        header = f"[{num}] Document: {doc_name} | Page: {src.page_number} | Section: {section}\n"
+        body = _sanitize_prompt_value(src.content.strip())
+        extra = _sanitize_prompt_value((getattr(src, "extra_content", "") or "").strip())
+        budget_chars = max(240, remaining_tokens * 4)
+        available_chars = budget_chars - len(header) - 80
+        if extra:
+            # Reserve roughly a third of the block budget for neighboring passages.
+            body_cap = max(200, min(2200, int(available_chars * 0.65)))
+        else:
+            body_cap = max(200, min(2200, available_chars))
+        if len(body) > body_cap:
+            body = body[:body_cap].rstrip() + "…"
+        block = header + body
+        if extra:
+            extra_cap = max(0, min(1400, budget_chars - len(block) - 30))
+            if extra_cap >= 120:
+                block += "\n\nNeighboring passages:\n" + extra[:extra_cap].rstrip()
+        used = count_tokens(block)
+        if context_blocks and used > remaining_tokens:
+            break
+        context_blocks.append(block)
+        remaining_tokens = max(0, remaining_tokens - used)
     context = "\n\n".join(context_blocks) if context_blocks else "(No relevant PDF passages were retrieved.)"
     messages: list[dict[str, str]] = [{"role": "system", "content": build_system_prompt(prefs, general_mode=general_mode)}]
     for msg in history[-8:]:
@@ -759,6 +782,11 @@ def _grounding_payload(result: Any, *, low_confidence: bool, source_count: int =
     best_keyword = float(getattr(result, "best_keyword", 0.0) or 0.0)
     coverage = float(getattr(result, "best_coverage", 0.0) or 0.0)
     confidence = 0.0 if low_confidence else min(1.0, max(coverage, best_dense if best_dense > 0.15 else 0.0) * 0.75 + (0.25 if getattr(result, "sufficient_evidence", False) else 0.0))
+    chunks = getattr(result, "chunks", []) or []
+    try:
+        embedding_model = get_embedder().model_id
+    except Exception:
+        embedding_model = None
     return {
         "dense_score": round(best_dense, 4),
         "keyword_score": round(best_keyword, 4),
@@ -766,9 +794,76 @@ def _grounding_payload(result: Any, *, low_confidence: bool, source_count: int =
         "keyword_hit": bool(getattr(result, "keyword_hit", False)),
         "sufficient_evidence": bool(getattr(result, "sufficient_evidence", False)),
         "evidence_confidence": round(confidence, 3),
-        "sources_considered": source_count or len(getattr(result, "chunks", []) or []),
+        "sources_considered": source_count or len(chunks),
         "refusal": bool(low_confidence),
+        "embedding_model": embedding_model,
+        "reranked": any(getattr(chunk, "rerank_score", None) is not None for chunk in chunks),
     }
+
+
+def expand_query_variants(query: str, llm: Any, count: int) -> list[str]:
+    """Ask the LLM for alternative retrieval queries; failures fall back to no expansion."""
+    if llm is None or count < 2 or not (query or "").strip():
+        return []
+    try:
+        text = llm.complete(
+            [
+                {
+                    "role": "system",
+                    "content": (
+                        "Rewrite the user's search query into alternative keyword-rich search queries "
+                        "for document retrieval. Return one query per line with no numbering or extra text."
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": f"Query: {query}\nReturn {count - 1} alternative queries.",
+                },
+            ],
+            temperature=0.2,
+            max_tokens=120,
+        )
+    except LLMError:
+        return []
+    variants: list[str] = []
+    for line in (text or "").splitlines():
+        cleaned = re.sub(r"^\s*(?:[-*\d]+[.)]?\s*)", "", line).strip().strip("\"'")
+        if cleaned and cleaned.lower() != query.strip().lower() and cleaned not in variants and len(cleaned) <= 300:
+            variants.append(cleaned)
+    return variants[: max(0, count - 1)]
+
+
+def _merge_query_variants(
+    db: Session,
+    *,
+    user_id: str,
+    scope_doc_ids: list[str],
+    top_n: int,
+    result: RetrievalResult,
+    variants: list[str],
+    rrf_k: int,
+) -> None:
+    """Retrieve each expanded query and RRF-merge the ranked lists into ``result``."""
+    merged: dict[str, RetrievedChunk] = {chunk.chunk_id: chunk for chunk in result.chunks}
+    scores: dict[str, float] = {chunk.chunk_id: chunk.score for chunk in result.chunks}
+    for variant in variants:
+        alt = retrieve(db, user_id=user_id, query=variant, document_ids=scope_doc_ids, top_n=top_n)
+        for rank, chunk in enumerate(alt.chunks, start=1):
+            bonus = 1.0 / (rrf_k + rank)
+            if chunk.chunk_id not in merged:
+                merged[chunk.chunk_id] = chunk
+                scores[chunk.chunk_id] = 0.0
+            scores[chunk.chunk_id] += bonus
+        result.best_dense = max(result.best_dense, alt.best_dense)
+        result.best_keyword = max(result.best_keyword, alt.best_keyword)
+        result.best_coverage = max(result.best_coverage, alt.best_coverage)
+        result.keyword_hit = result.keyword_hit or alt.keyword_hit
+        if alt.sufficient_evidence:
+            result.sufficient_evidence = True
+    ordered = sorted(merged.values(), key=lambda chunk: scores.get(chunk.chunk_id, chunk.score), reverse=True)
+    for chunk in ordered:
+        chunk.score = scores.get(chunk.chunk_id, chunk.score)
+    result.chunks = ordered[:top_n]
 
 
 # ------------------------------------------------------------------ streaming orchestration
@@ -864,11 +959,32 @@ def stream_rag_response(
         result = retrieve(
             db, user_id=user_id, query=search_query, document_ids=scope_doc_ids, top_n=retrieve_top_n
         )
+        if (
+            llm is not None
+            and getattr(settings, "rag_multi_query_enabled", False)
+            and intent_hint == "qa"
+            and search_query.strip()
+        ):
+            variants = expand_query_variants(
+                search_query, llm, max(2, int(getattr(settings, "rag_multi_query_count", 3) or 3))
+            )
+            if variants:
+                _merge_query_variants(
+                    db,
+                    user_id=user_id,
+                    scope_doc_ids=scope_doc_ids,
+                    top_n=retrieve_top_n,
+                    result=result,
+                    variants=variants,
+                    rrf_k=settings.rrf_k,
+                )
+                record_event("rag.multi_query")
         strict = bool(prefs.get("strict_grounding", True))
         general_mode = (not result.sufficient_evidence) and (llm is not None) and (not strict)
 
         if not result.sufficient_evidence and not general_mode:
             # Honest refusal: no generation call, no fabricated citations.
+            record_event("rag.refusal")
             yield _sse("sources", {"sources": [], "low_confidence": True, "mode": "refusal"})
             emitted = ""
             for piece in _stream_local_tokens(REFUSAL_TEXT, settings.local_stream_delay_ms):
@@ -930,6 +1046,8 @@ def stream_rag_response(
         used_citations = False
 
         if llm is not None:
+            if sources and getattr(settings, "rag_expand_neighbors", True):
+                expand_neighbor_context(db, sources)
             messages = build_provider_messages(
                 prefs=prefs,
                 sources=sources,
@@ -951,6 +1069,7 @@ def stream_rag_response(
             raw_text = "".join(raw_parts).strip()
             if stream_failed and not raw_text:
                 # Provider unavailable before producing output → graceful local fallback.
+                record_event("rag.generation.fallback")
                 model_name = "local-extractive (provider fallback)"
                 local_text, low_confidence, intent = compose_local_answer(search_query, sources, docs, prefs)
                 if general_mode:
@@ -974,12 +1093,14 @@ def stream_rag_response(
                 )
             else:
                 if general_mode:
+                    record_event("rag.generation.general")
                     low_confidence = False
                     final_content = raw_text
                     if not re.search(r"general context", raw_text[:240], re.IGNORECASE):
                         final_content = "General context (not from your PDFs): " + raw_text
                         yield _sse("replace", {"content": final_content})
                 else:
+                    record_event("rag.generation.provider")
                     final_content = sanitize_citations(raw_text, len(sources))
                     refs = extract_citation_refs(final_content, len(sources))
                     is_refusal = bool(_REFUSAL_RE.search(final_content[:260])) or final_content.lower().startswith(
@@ -990,6 +1111,7 @@ def stream_rag_response(
                         yield _sse("replace", {"content": final_content})
                     used_citations = bool(refs) and not low_confidence
         else:
+            record_event("rag.generation.local")
             local_text, low_confidence, intent = compose_local_answer(search_query, sources, docs, prefs)
             for piece in _stream_local_tokens(local_text or "", settings.local_stream_delay_ms):
                 yield _sse("token", {"text": piece})

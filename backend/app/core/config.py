@@ -40,7 +40,11 @@ class Settings(BaseSettings):
     embedding_backend: str = "hash"  # hash | local_model
     local_embedding_model: str = ""
     reranker_enabled: bool = False
+    reranker_backend: str = "local"  # local | provider
+    reranker_base_url: str = ""
+    reranker_api_key: str = ""
     reranker_model: str = ""
+    reranker_timeout_s: float = 15.0
     url_import_timeout_s: int = 15
     url_import_max_bytes: int = 26214400
 
@@ -88,6 +92,9 @@ class Settings(BaseSettings):
     embedding_api_key: str = ""
     embedding_model: str = ""
     embedding_dim: int = 1536
+    embedding_input_type: bool = False  # send input_type=query/passage (NVIDIA NIM & other asymmetric models)
+    embedding_truncate: str = ""  # e.g. "END" for providers with input token limits
+    embedding_batch_size: int = 48
     ocr_model: str = ""
     ocr_base_url: str = ""
     ocr_api_key: str = ""
@@ -102,6 +109,12 @@ class Settings(BaseSettings):
     min_evidence_score: float = 0.16
     min_keyword_coverage: float = 0.4
     min_evidence_matches: int = 2
+    rag_context_token_budget: int = 6000
+    rag_expand_neighbors: bool = True
+    rag_multi_query_enabled: bool = False
+    rag_multi_query_count: int = 3
+    retrieval_mmr_lambda: float = 1.0  # 1.0 = off; lower values diversify near-duplicate chunks
+    table_boost: float = 1.15
 
     # Optional OAuth (left unset in local-first mode; endpoints degrade gracefully)
     oauth_google_client_id: str = ""

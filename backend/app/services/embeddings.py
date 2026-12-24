@@ -1,15 +1,46 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import math
 import re
-from collections import Counter
-from typing import Protocol
+import threading
+import time
+from collections import Counter, OrderedDict
+from typing import Any, Protocol
 
 from app.core.config import get_settings
+from app.core.observability import observe_operation
 from app.services.text import STOPWORDS, stem
 
+logger = logging.getLogger(__name__)
+
 _WORD_RE = re.compile(r"[a-z0-9]+")
+_SECRET_RE = re.compile(r"(?:nvapi-|sk-)[A-Za-z0-9_\-]{6,}")
+
+
+class EmbeddingProviderError(RuntimeError):
+    """Raised when the configured embedding provider cannot serve requests."""
+
+
+def redact_secrets(message: str) -> str:
+    """Mask provider API key fragments before a message is stored, logged or returned."""
+    return _SECRET_RE.sub("[redacted]", message)
+
+
+def _provider_error(exc: Exception) -> EmbeddingProviderError:
+    if isinstance(exc, EmbeddingProviderError):
+        return exc
+    message = redact_secrets(" ".join(str(exc).split()))[:300]
+    lowered = message.lower()
+    hint = ""
+    if "too long" in lowered or "maximum context" in lowered or ("token" in lowered and "limit" in lowered) or "truncate" in lowered:
+        hint = " Set EMBEDDING_TRUNCATE=END or lower CHUNK_TARGET_TOKENS for this model."
+    elif "401" in message or "unauthorized" in lowered or "api key" in lowered:
+        hint = " Check EMBEDDING_API_KEY."
+    elif "429" in message or "rate limit" in lowered:
+        hint = " The provider rate-limited the request; retry later."
+    return EmbeddingProviderError(f"Embedding provider error: {message}{hint}")
 
 
 class Embedder(Protocol):
@@ -34,6 +65,18 @@ def _fit_dim(vector: list[float], dim: int) -> list[float]:
     if len(vector) > dim:
         return _normalize(vector[:dim])
     return _normalize(vector + [0.0] * (dim - len(vector)))
+
+
+def _strict_fit_dim(vector: list[float], dim: int, model: str) -> list[float]:
+    """Fit a provider vector to the configured storage dimension without losing signal."""
+    if len(vector) > dim:
+        raise EmbeddingProviderError(
+            f"Embedding model '{model}' returned {len(vector)} dimensions but EMBEDDING_DIM is {dim}. "
+            f"Set EMBEDDING_DIM={len(vector)} and reindex your documents."
+        )
+    if len(vector) < dim:
+        return _normalize(vector + [0.0] * (dim - len(vector)))
+    return _normalize(vector)
 
 
 class LocalHashEmbedder:
@@ -82,48 +125,104 @@ class LocalHashEmbedder:
 
 
 class ProviderEmbedder:
-    """OpenAI-compatible embeddings adapter (OpenAI, Gemini, Ollama, vLLM, ...)."""
+    """OpenAI-compatible embeddings adapter (NVIDIA NIM, OpenAI, Gemini, Ollama, vLLM, ...).
 
-    def __init__(self) -> None:
+    When ``EMBEDDING_INPUT_TYPE=true`` the adapter sends ``input_type=passage`` for documents
+    and ``input_type=query`` for queries, which asymmetric models such as NVIDIA NIM
+    ``nv-embedqa`` / Nemotron Embed require. ``EMBEDDING_TRUNCATE`` (e.g. ``END``) is sent
+    alongside it for models with input token limits.
+    """
+
+    def __init__(self, *, timeout: float = 60.0, max_retries: int = 2) -> None:
         from openai import OpenAI
 
         settings = get_settings()
-        self.dim = settings.embedding_dim
+        self.dim = int(settings.embedding_dim)
         self.model = settings.embedding_model
-        self.model_id = f"provider:{self.model}:{self.dim}"
+        self.input_type_enabled = bool(getattr(settings, "embedding_input_type", False))
+        self.truncate = str(getattr(settings, "embedding_truncate", "") or "").strip().upper()
+        self.batch_size = max(1, int(getattr(settings, "embedding_batch_size", 48) or 48))
+        signature = "qp" if self.input_type_enabled else "plain"
+        if self.truncate:
+            signature += f"-{self.truncate.lower()}"
+        # The signature keeps old vectors stale when embedding behaviour changes.
+        self.model_id = f"provider:{self.model}:{self.dim}:{signature}"
         base_url = settings.embedding_base_url or settings.llm_base_url
         api_key = settings.embedding_api_key or settings.llm_api_key
-        self.client = OpenAI(api_key=api_key, base_url=base_url, timeout=60.0, max_retries=2)
+        self.client = OpenAI(api_key=api_key, base_url=base_url, timeout=timeout, max_retries=max_retries)
         self._use_dimensions = True
-        self._lock = __import__("threading").Lock()
+        self._lock = threading.Lock()
+        self.native_dim: int | None = None
+        self._query_cache: OrderedDict[tuple[str, str], list[float]] = OrderedDict()
 
-    def _create(self, inputs: list[str]) -> list[list[float]]:
-        kwargs: dict = {"model": self.model, "input": inputs}
+    @property
+    def dimensions_supported(self) -> bool:
+        return self._use_dimensions
+
+    def _extra_body(self, input_type: str | None) -> dict[str, str]:
+        extra: dict[str, str] = {}
+        if self.input_type_enabled and input_type:
+            extra["input_type"] = input_type
+        if self.truncate:
+            extra["truncate"] = self.truncate
+        return extra
+
+    def _create(self, inputs: list[str], *, input_type: str | None = None) -> list[list[float]]:
+        kwargs: dict[str, Any] = {"model": self.model, "input": inputs}
         if self._use_dimensions:
             kwargs["dimensions"] = self.dim
+        extra = self._extra_body(input_type)
+        if extra:
+            kwargs["extra_body"] = extra
+        started = time.perf_counter()
         try:
-            response = self.client.embeddings.create(**kwargs)
-        except Exception as exc:  # Some compatible providers do not support `dimensions`.
-            if self._use_dimensions and "dimension" in str(exc).lower():
-                with self._lock:
-                    self._use_dimensions = False
-                kwargs.pop("dimensions", None)
+            try:
                 response = self.client.embeddings.create(**kwargs)
-            else:
-                raise
+            except Exception as exc:  # Some compatible providers do not support `dimensions`.
+                if self._use_dimensions and "dimension" in str(exc).lower():
+                    with self._lock:
+                        self._use_dimensions = False
+                    kwargs.pop("dimensions", None)
+                    try:
+                        response = self.client.embeddings.create(**kwargs)
+                    except Exception as retry_exc:
+                        raise _provider_error(retry_exc) from retry_exc
+                else:
+                    raise _provider_error(exc) from exc
+        except Exception:
+            observe_operation("embedding.provider_call", time.perf_counter() - started, "error")
+            raise
+        observe_operation("embedding.provider_call", time.perf_counter() - started, "ok")
         ordered = sorted(response.data, key=lambda item: item.index)
-        return [_fit_dim([float(v) for v in item.embedding], self.dim) for item in ordered]
+        vectors: list[list[float]] = []
+        for item in ordered:
+            raw = [float(v) for v in item.embedding]
+            if raw and self.native_dim is None:
+                self.native_dim = len(raw)
+            vectors.append(_strict_fit_dim(raw, self.dim, self.model))
+        return vectors
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         results: list[list[float]] = []
-        batch_size = 48
-        for start in range(0, len(texts), batch_size):
-            batch = [t if t.strip() else "(empty)" for t in texts[start : start + batch_size]]
-            results.extend(self._create(batch))
+        for start in range(0, len(texts), self.batch_size):
+            batch = [t if t.strip() else "(empty)" for t in texts[start : start + self.batch_size]]
+            results.extend(self._create(batch, input_type="passage"))
         return results
 
     def embed_query(self, text: str) -> list[float]:
-        return self._create([text if text.strip() else "(empty)"])[0]
+        query = text if text and text.strip() else "(empty)"
+        key = (self.model_id, query)
+        with self._lock:
+            cached = self._query_cache.get(key)
+            if cached is not None:
+                self._query_cache.move_to_end(key)
+                return list(cached)
+        vector = self._create([query], input_type="query")[0]
+        with self._lock:
+            self._query_cache[key] = list(vector)
+            while len(self._query_cache) > 256:
+                self._query_cache.popitem(last=False)
+        return vector
 
 
 class LocalModelEmbedder:
@@ -173,6 +272,29 @@ def get_embedder() -> Embedder:
 def reset_embedder() -> None:
     global _embedder
     _embedder = None
+
+
+def stored_vector_dimension(db: Any) -> int | None:
+    """Return the pgvector column dimension for document_chunks.embedding (PostgreSQL only)."""
+    settings = get_settings()
+    if not settings.is_postgres:
+        return None
+    try:
+        from sqlalchemy import text
+
+        raw = db.execute(
+            text(
+                "SELECT format_type(a.atttypid, a.atttypmod) "
+                "FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid "
+                "WHERE c.relname = 'document_chunks' AND a.attname = 'embedding' "
+                "AND a.attnum > 0 AND NOT a.attisdropped LIMIT 1"
+            )
+        ).scalar()
+    except Exception:
+        logger.warning("Could not inspect stored embedding dimension", exc_info=True)
+        return None
+    match = re.search(r"\((\d+)\)", str(raw or ""))
+    return int(match.group(1)) if match else None
 
 
 def cosine_similarity(a: list[float], b: list[float]) -> float:

@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import math
 import re
-from collections import Counter
+import time
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.core.observability import observe_operation
 from app.models import Document, DocumentChunk
 from app.services.access import accessible_documents_clause
 from app.services.embeddings import cosine_similarity, get_embedder
@@ -24,6 +26,8 @@ class RetrievedChunk:
     page_number: int
     section_title: str | None
     content: str
+    chunk_index: int = 0
+    extra_content: str = ""
     snippet: str = ""
     dense_score: float = 0.0
     keyword_score: float = 0.0
@@ -140,6 +144,32 @@ def best_snippet(content: str, query: str, limit: int = 300) -> str:
     return truncate(chosen, limit)
 
 
+def _token_jaccard(a: str, b: str) -> float:
+    ta, tb = set(tokenize(a)), set(tokenize(b))
+    if not ta or not tb:
+        return 0.0
+    return len(ta & tb) / max(1, len(ta | tb))
+
+
+def _mmr_order(chunks: list[RetrievedChunk], lam: float) -> list[RetrievedChunk]:
+    """Maximal Marginal Relevance ordering: trade relevance for less redundant content."""
+    remaining = list(chunks)
+    ordered: list[RetrievedChunk] = []
+    max_score = max((c.score for c in remaining), default=1.0) or 1.0
+    while remaining:
+        best_idx = 0
+        best_val = float("-inf")
+        for idx, candidate in enumerate(remaining):
+            redundancy = max(
+                (_token_jaccard(candidate.content, chosen.content) for chosen in ordered), default=0.0
+            )
+            value = lam * (candidate.score / max_score) - (1.0 - lam) * redundancy
+            if value > best_val:
+                best_val, best_idx = value, idx
+        ordered.append(remaining.pop(best_idx))
+    return ordered
+
+
 def _fuse(
     dense: list[tuple[str, float]],
     keyword: list[tuple[str, float]],
@@ -147,6 +177,10 @@ def _fuse(
     rrf_k: int,
     top_n: int,
     max_per_doc: int,
+    *,
+    query: str = "",
+    mmr_lambda: float = 1.0,
+    table_boost: float = 1.0,
 ) -> list[RetrievedChunk]:
     dense_rank = {cid: idx + 1 for idx, (cid, _) in enumerate(dense)}
     keyword_rank = {cid: idx + 1 for idx, (cid, _) in enumerate(keyword)}
@@ -171,10 +205,22 @@ def _fuse(
         fused.append(chunk)
 
     # Light heuristic rerank: reward agreement between both retrievers and exact term coverage.
+    numeric_query = bool(
+        re.search(
+            r"\d|\b(?:budget|cost|price|rate|percent|percentage|revenue|total|how\s+much|how\s+many)\b",
+            query or "",
+            re.I,
+        )
+    )
     for chunk in fused:
         dual_bonus = 1.08 if (chunk.dense_rank and chunk.keyword_rank) else 1.0
-        chunk.score = chunk.rrf_score * dual_bonus * (1 + 0.25 * chunk.coverage)
+        score = chunk.rrf_score * dual_bonus * (1 + 0.25 * chunk.coverage)
+        if table_boost > 1.0 and numeric_query and chunk.content.lstrip().startswith("|") and "\n|" in chunk.content:
+            score *= table_boost
+        chunk.score = score
     fused.sort(key=lambda c: (c.score, c.coverage, c.dense_score), reverse=True)
+    if mmr_lambda < 0.999 and len(fused) > 1:
+        fused = _mmr_order(fused, max(0.0, mmr_lambda))
 
     # Multi-PDF diversity cap first; then backfill if fewer than top_n results.
     doc_ids = {c.document_id for c in fused}
@@ -239,6 +285,7 @@ def _intent_sampling(rows, doc_ids: list[str], top_n: int, rrf_k: int) -> list[R
                     page_number=row.page_number,
                     section_title=row.section_title,
                     content=row.content,
+                    chunk_index=int(getattr(row, "chunk_index", 0) or 0),
                     snippet=best_snippet(row.content, ""),
                     dense_score=0.0,
                     keyword_score=0.0,
@@ -289,6 +336,7 @@ def retrieve(
     light_columns = (
         DocumentChunk.id,
         DocumentChunk.document_id,
+        DocumentChunk.chunk_index,
         DocumentChunk.page_number,
         DocumentChunk.section_title,
         DocumentChunk.content,
@@ -369,6 +417,7 @@ def retrieve(
             page_number=row.page_number,
             section_title=row.section_title,
             content=row.content,
+            chunk_index=int(row.chunk_index or 0),
             bbox_json=row.bbox_json,
         )
         chunk.coverage = (
@@ -387,18 +436,30 @@ def retrieve(
 
     # If the embedding provider/model changed, dense search may be empty while keyword search
     # still works. This keeps documents usable until the user re-indexes them.
+    started = time.perf_counter()
+    rerank_on = bool(getattr(settings, "reranker_enabled", False))
+    candidate_n = top_n
+    if rerank_on:
+        # Rerank a wider fused pool so the cross-encoder can promote candidates beyond top_n.
+        candidate_n = max(top_n, min(top_n * 2, settings.dense_top_k + settings.keyword_top_k))
     fused = _fuse(
         dense,
         keyword,
         chunks_by_id,
         rrf_k=settings.rrf_k,
-        top_n=top_n,
+        top_n=candidate_n,
         max_per_doc=settings.max_chunks_per_doc,
+        query=query,
+        mmr_lambda=float(getattr(settings, "retrieval_mmr_lambda", 1.0) or 1.0),
+        table_boost=float(getattr(settings, "table_boost", 1.0) or 1.0),
     )
-    if getattr(settings, "reranker_enabled", False) and fused:
+    if rerank_on and fused:
         from app.services.reranker import rerank_chunks
 
         fused = rerank_chunks(query, fused, top_n=top_n)
+    else:
+        fused = fused[:top_n]
+    observe_operation("retrieval.retrieve", time.perf_counter() - started, "ok")
     for chunk in fused:
         chunk.snippet = best_snippet(chunk.content, query)
 
@@ -447,6 +508,7 @@ def retrieve_diagnostics(
     top_n: int | None = None,
 ) -> dict:
     """Detailed retrieval explanation used by the admin RAG playground."""
+    settings = get_settings()
     result = retrieve(db, user_id=user_id, query=query, document_ids=document_ids, top_n=top_n)
     return {
         "query": query,
@@ -458,11 +520,17 @@ def retrieve_diagnostics(
         "keyword_hit": result.keyword_hit,
         "terms": result.terms,
         "union_match": result.sufficient_evidence,
+        "embedding_model": get_embedder().model_id,
+        "reranker": {
+            "enabled": bool(settings.reranker_enabled),
+            "backend": settings.reranker_backend if settings.reranker_enabled else "none",
+        },
         "results": [
             {
                 "chunk_id": c.chunk_id,
                 "document_id": c.document_id,
                 "document_name": c.document_name,
+                "chunk_index": c.chunk_index,
                 "page": c.page_number,
                 "section": c.section_title,
                 "snippet": c.snippet or truncate(c.content, 320),
@@ -479,3 +547,38 @@ def retrieve_diagnostics(
             for c in result.chunks
         ],
     }
+
+
+def expand_neighbor_context(
+    db: Session,
+    chunks: list[RetrievedChunk],
+    *,
+    max_chars_per_source: int = 1200,
+) -> None:
+    """Attach the immediate neighbor chunks (chunk_index ± 1) to each source for generation."""
+    if not chunks:
+        return
+    doc_ids = {c.document_id for c in chunks}
+    wanted: dict[str, set[int]] = defaultdict(set)
+    for chunk in chunks:
+        if chunk.chunk_index > 0:
+            wanted[chunk.document_id].add(chunk.chunk_index - 1)
+        wanted[chunk.document_id].add(chunk.chunk_index + 1)
+    all_indices = sorted({idx for indices in wanted.values() for idx in indices})
+    if not all_indices:
+        return
+    rows = db.execute(
+        select(DocumentChunk.document_id, DocumentChunk.chunk_index, DocumentChunk.content).where(
+            DocumentChunk.document_id.in_(list(doc_ids)),
+            DocumentChunk.chunk_index.in_(all_indices),
+        )
+    ).all()
+    content_map = {(row.document_id, int(row.chunk_index)): (row.content or "").strip() for row in rows}
+    for chunk in chunks:
+        parts = [
+            text
+            for idx in (chunk.chunk_index - 1, chunk.chunk_index + 1)
+            if (text := content_map.get((chunk.document_id, idx)))
+        ]
+        if parts:
+            chunk.extra_content = "\n\n".join(parts)[:max_chars_per_source]

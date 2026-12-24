@@ -332,9 +332,30 @@ export interface AuditLogRow {
   created_at: string;
 }
 
+export interface AdminEmbeddingStatus {
+  active_model: string;
+  mode: string;
+  stale_chunks: number;
+  stale_documents: number;
+  needs_reindex: boolean;
+  configured_dimension: number | null;
+  stored_dimension: number | null;
+  input_type_enabled: boolean;
+  truncate: string | null;
+}
+
+export interface AdminRerankerStatus {
+  enabled: boolean;
+  backend: string;
+  model: string | null;
+}
+
 export interface AdminSystemData {
   synthesizer: string;
   embedding_backend: string;
+  embedding_mode?: string;
+  embedding_status?: AdminEmbeddingStatus | null;
+  reranker_status?: AdminRerankerStatus | null;
   google_oauth_configured: boolean;
   google_redirect_uri: string;
   max_upload_mb: number;

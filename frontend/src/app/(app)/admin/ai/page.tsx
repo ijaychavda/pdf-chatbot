@@ -71,7 +71,13 @@ export default function AdminAiPage() {
             onClick={async () => {
               try {
                 const res = await testProvider(kind);
-                setProviderResult(`${kind}: ${res.ok ? "OK" : "failed"}${res.detail ? ` — ${String(res.detail)}` : ""}`);
+                const parts = [
+                  res.message ? String(res.message) : "",
+                  res.model ? `model ${String(res.model)}` : "",
+                  res.native_dimension ? `${String(res.native_dimension)} dims` : "",
+                  res.latency_ms !== undefined && res.latency_ms !== null ? `${String(res.latency_ms)} ms` : "",
+                ].filter(Boolean);
+                setProviderResult(`${kind}: ${res.ok ? "OK" : "failed"}${parts.length ? ` — ${parts.join(" · ")}` : ""}`);
                 toast(`${kind} test complete`, res.ok ? "success" : "error");
               } catch (err) {
                 toast((err as Error).message, "error");
