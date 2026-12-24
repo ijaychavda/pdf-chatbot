@@ -3,12 +3,12 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user
+from app.api.deps import client_ip, enforce_rate_limit, get_current_user
 from app.core.db import get_db
 from app.core.security import generate_token, hash_password, hash_token, verify_password
 from app.models import (
@@ -210,12 +210,25 @@ def _sharable_payload(db: Session, link: ShareLink) -> dict[str, Any]:
     }
 
 
-@router.get("/share/{token}")
-def view_share(
+class ShareViewRequest(BaseModel):
+    password: str | None = Field(default=None, max_length=200)
+
+
+def _view_share(
     token: str,
-    password: str | None = Query(default=None, max_length=200),
-    db: Session = Depends(get_db),
+    request: Request,
+    response: Response,
+    db: Session,
+    password: str | None,
 ) -> dict[str, Any]:
+    enforce_rate_limit(
+        request,
+        "share:view",
+        20,
+        900,
+        suffix=f"{hash_token(token)[:16]}:{client_ip(request)}",
+    )
+    response.headers["Cache-Control"] = "no-store"
     link = db.scalar(select(ShareLink).where(ShareLink.token_hash == hash_token(token)))
     if link is None:
         raise HTTPException(status_code=404, detail="Share link not found.")
@@ -241,3 +254,25 @@ def view_share(
         "expires_at": iso(link.expires_at),
         "shared_at": iso(link.created_at),
     }
+
+
+@router.post("/share/{token}")
+def view_share_post(
+    token: str,
+    request: Request,
+    response: Response,
+    payload: ShareViewRequest | None = None,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return _view_share(token, request, response, db, payload.password if payload else None)
+
+
+@router.get("/share/{token}")
+def view_share(
+    token: str,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    # Passwords are accepted via header or the POST body above, never the URL query string.
+    return _view_share(token, request, response, db, request.headers.get("x-share-password"))

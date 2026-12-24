@@ -2,11 +2,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user
+from app.api.deps import enforce_rate_limit, get_current_user
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.security import verify_password
@@ -105,9 +105,11 @@ def mfa_setup(
 @router.post("/enable")
 def mfa_enable(
     payload: MfaEnableRequest,
+    request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
+    enforce_rate_limit(request, "mfa:enable", 10, 900, suffix=user.id)
     row = db.get(UserMfa, user.id)
     if row is None:
         raise HTTPException(status_code=400, detail="Start two-factor setup first.")
@@ -125,10 +127,12 @@ def mfa_enable(
 @router.post("/disable")
 def mfa_disable(
     payload: MfaDisableRequest,
+    request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
-    row = db.get(UserMfa, user.id)
+    enforce_rate_limit(request, "mfa:disable", 10, 900, suffix=user.id)
+    row = db.get(UserMfa, user.id, with_for_update=True)
     if row is None or not row.enabled:
         return {"enabled": False}
     verified = False
@@ -152,10 +156,12 @@ def mfa_disable(
 @router.post("/recovery-codes")
 def regenerate_recovery_codes(
     payload: MfaDisableRequest,
+    request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
-    row = db.get(UserMfa, user.id)
+    enforce_rate_limit(request, "mfa:recovery", 10, 900, suffix=user.id)
+    row = db.get(UserMfa, user.id, with_for_update=True)
     if row is None or not row.enabled:
         raise HTTPException(status_code=400, detail="Two-factor authentication is not enabled.")
     verified = bool(payload.password and verify_password(payload.password, user.password_hash))

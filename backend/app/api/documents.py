@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import re
+import tempfile
 import time
 import zipfile
 from collections.abc import Iterator
@@ -13,15 +15,16 @@ import httpx
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import delete as sa_delete, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import enforce_rate_limit, get_current_user
 from app.core.config import get_settings
 from app.core.db import SessionLocal, get_db
-from app.core.sql_utils import json_array_contains
+from app.core.sql_utils import json_array_contains, like_pattern
 from app.core.sse import SSE_HEADERS, sse_comment, sse_line
 from app.core.storage import get_storage
-from app.models import Collection, Document, User, utcnow
+from app.models import Collection, Document, User, Workspace, WorkspaceMember, utcnow
 from app.schemas import (
     DocumentBulkRequest,
     DocumentUpdateRequest,
@@ -42,7 +45,7 @@ from app.services.parsers import (
     validate_magic,
 )
 from app.services.pdf_parser import PdfError
-from app.services.url_safety import validate_public_url
+from app.services.url_safety import pin_public_url
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
@@ -67,9 +70,16 @@ def _title_from_filename(filename: str) -> str:
     return stem[:300]
 
 
-def _get_doc(db: Session, user_id: str, document_id: str) -> Document:
+def _get_doc(db: Session, user_id: str, document_id: str, *, allow_workspace: bool = False) -> Document:
     doc = db.get(Document, document_id)
-    if doc is None or doc.user_id != user_id:
+    if doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
+    if doc.user_id != user_id:
+        if allow_workspace and doc.workspace_id:
+            member = db.get(WorkspaceMember, {"workspace_id": doc.workspace_id, "user_id": user_id})
+            workspace = db.get(Workspace, doc.workspace_id)
+            if member is not None and workspace is not None and not workspace.is_suspended:
+                return doc
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
     return doc
 
@@ -214,6 +224,7 @@ def upload_documents(
 
         doc: Document | None = None
         key = ""
+        parent_root_id: str | None = None
         try:
             meta_title = str(meta.get("title") or "").strip()
             version = 1
@@ -221,15 +232,7 @@ def upload_documents(
             if parent_doc is not None:
                 version = int(parent_doc.version or 1) + 1
                 parent_ref = parent_doc.id
-                root_id = parent_doc.parent_document_id or parent_doc.id
-                db.execute(
-                    update(Document)
-                    .where(
-                        Document.user_id == user.id,
-                        or_(Document.id == root_id, Document.parent_document_id == root_id),
-                    )
-                    .values(is_latest=False)
-                )
+                parent_root_id = parent_doc.parent_document_id or parent_doc.id
             doc = Document(
                 user_id=user.id,
                 collection_id=target_collection or (parent_doc.collection_id if parent_doc else None),
@@ -255,13 +258,41 @@ def upload_documents(
                 doc.progress_pct = 0
                 doc.stage_message = "Password required"
                 doc.error_message = "This PDF is password-protected. Enter the password to unlock it."
+                used += len(data)
+                increment_usage(db, user.id, uploads=1)
                 db.commit()
                 db.refresh(doc)
                 item["error_code"] = "PASSWORD_REQUIRED"
                 item["document"] = _serialize(db, doc, names)
                 items.append(item)
                 continue
+            if parent_root_id:
+                db.execute(
+                    update(Document)
+                    .where(
+                        Document.user_id == user.id,
+                        or_(Document.id == parent_root_id, Document.parent_document_id == parent_root_id),
+                    )
+                    .values(is_latest=False)
+                )
             db.commit()
+        except IntegrityError:
+            db.rollback()
+            if key:
+                try:
+                    storage.delete(key)
+                except Exception:
+                    pass
+            existing_doc = db.scalar(
+                select(Document).where(Document.user_id == user.id, Document.sha256_hash == sha)
+            )
+            if existing_doc is not None:
+                item["duplicate"] = True
+                item["document"] = _serialize(db, existing_doc, names)
+                items.append(item)
+                continue
+            fail("STORAGE_ERROR", "Could not save this file. Please try again.")
+            continue
         except Exception:
             db.rollback()
             if key:
@@ -343,12 +374,17 @@ def import_document_from_url(
     disposition_name: str | None = None
     for _hop in range(4):
         try:
-            validate_public_url(current_url)
+            target_url, pin_headers, extensions = pin_public_url(current_url)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc))
         try:
             with httpx.Client(timeout=float(settings.url_import_timeout_s), follow_redirects=False) as client:
-                with client.stream("GET", current_url, headers={"User-Agent": "PDFChatBot/1.0"}) as response:
+                with client.stream(
+                    "GET",
+                    target_url,
+                    headers={"User-Agent": "PDFChatBot/1.0", **pin_headers},
+                    extensions=extensions or None,
+                ) as response:
                     if response.status_code in {301, 302, 303, 307, 308}:
                         location = response.headers.get("location")
                         if not location:
@@ -421,9 +457,16 @@ def import_document_from_url(
         return {"document": _serialize(db, existing), "duplicate": True, "source_url": final_url}
     if storage_used_bytes(db, user.id) + len(data) > limits["storage_quota_bytes"]:
         raise HTTPException(status_code=400, detail="Importing this file would exceed your storage quota.")
-    doc = _store_admin_or_user_document(
-        db, user, filename=filename, data=data, collection_id=target_collection
-    )
+    try:
+        doc = _store_admin_or_user_document(
+            db, user, filename=filename, data=data, collection_id=target_collection
+        )
+    except IntegrityError:
+        db.rollback()
+        existing = db.scalar(select(Document).where(Document.user_id == user.id, Document.sha256_hash == sha))
+        if existing is not None:
+            return {"document": _serialize(db, existing), "duplicate": True, "source_url": final_url}
+        raise HTTPException(status_code=500, detail="Could not save the imported document.")
     if meta.get("title"):
         doc.title = str(meta["title"])[:300]
         db.commit()
@@ -524,10 +567,10 @@ def bulk_download_zip(
     if not docs:
         raise HTTPException(status_code=404, detail="No matching documents found.")
     storage = get_storage()
-    buffer = io.BytesIO()
+    archive_file = tempfile.SpooledTemporaryFile(max_size=10 * 1024 * 1024)
     used_names: set[str] = set()
     included = 0
-    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+    with zipfile.ZipFile(archive_file, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for doc in docs:
             try:
                 raw = storage.read(doc.storage_key)
@@ -541,9 +584,22 @@ def bulk_download_zip(
             archive.writestr(name, raw)
             included += 1
     if included == 0:
+        archive_file.close()
         raise HTTPException(status_code=404, detail="The stored files could not be found.")
-    return Response(
-        content=buffer.getvalue(),
+    archive_file.seek(0)
+
+    def iter_archive() -> Iterator[bytes]:
+        try:
+            while True:
+                chunk = archive_file.read(1024 * 1024)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            archive_file.close()
+
+    return StreamingResponse(
+        iter_archive(),
         media_type="application/zip",
         headers={
             "Content-Disposition": 'attachment; filename="pdfchat-documents.zip"',
@@ -566,8 +622,10 @@ def list_documents(
 ) -> dict[str, Any]:
     stmt = select(Document).where(Document.user_id == user.id)
     if search and search.strip():
-        needle = f"%{search.strip()}%"
-        stmt = stmt.where(Document.title.ilike(needle) | Document.original_name.ilike(needle))
+        needle = like_pattern(search.strip())
+        stmt = stmt.where(
+            Document.title.ilike(needle, escape="\\") | Document.original_name.ilike(needle, escape="\\")
+        )
     if status_filter and status_filter not in {"all", ""}:
         if status_filter == "processing":
             stmt = stmt.where(Document.status.in_(PROCESSING_STATUSES))
@@ -608,60 +666,72 @@ def list_documents(
 def _events_snapshot(user_id: str) -> dict[str, tuple[Any, ...]]:
     db = SessionLocal()
     try:
-        docs = db.scalars(
-            select(Document)
-            .where(Document.user_id == user_id)
-            .order_by(Document.updated_at.desc())
-            .limit(300)
+        rows = db.execute(
+            select(
+                Document.id,
+                Document.status,
+                Document.progress_pct,
+                Document.stage_message,
+                Document.error_message,
+                Document.page_count,
+                Document.chunk_count,
+                Document.title,
+                Document.collection_id,
+                Document.requires_password,
+                Document.updated_at,
+            ).where(Document.user_id == user_id)
         ).all()
         return {
-            d.id: (
-                d.status,
-                d.progress_pct,
-                d.stage_message,
-                d.error_message,
-                d.page_count,
-                d.chunk_count,
-                d.title,
-                d.collection_id,
-                d.requires_password,
-                d.updated_at.isoformat() if d.updated_at else None,
+            row.id: (
+                row.status,
+                row.progress_pct,
+                row.stage_message,
+                row.error_message,
+                row.page_count,
+                row.chunk_count,
+                row.title,
+                row.collection_id,
+                row.requires_password,
+                row.updated_at.isoformat() if row.updated_at else None,
             )
-            for d in docs
+            for row in rows
         }
     finally:
         db.close()
 
 
+def _document_event_payload(user_id: str, doc_id: str) -> dict[str, Any] | None:
+    db = SessionLocal()
+    try:
+        doc = db.get(Document, doc_id)
+        if doc is None or doc.user_id != user_id:
+            return None
+        return document_out(doc)
+    finally:
+        db.close()
+
+
 @router.get("/events")
-def document_events(user: User = Depends(get_current_user)) -> StreamingResponse:
-    """Server-Sent Events stream of document status changes for the signed-in user.
+async def document_events(user: User = Depends(get_current_user)) -> StreamingResponse:
+    """Server-Sent Events stream of document status changes for the signed-in user."""
 
-    Implemented by polling the user's documents on a short interval so it works identically with
-    in-process workers, multiple API replicas, and both SQLite and PostgreSQL.
-    """
-
-    def event_stream() -> Iterator[str]:
+    async def event_stream() -> Any:
         started = time.monotonic()
-        last = _events_snapshot(user.id)
+        last = await asyncio.to_thread(_events_snapshot, user.id)
         yield sse_line("ready", {"ok": True})
         last_beat = time.monotonic()
         while time.monotonic() - started < 1800:
-            time.sleep(0.6)
-            current = _events_snapshot(user.id)
+            await asyncio.sleep(0.6)
+            current = await asyncio.to_thread(_events_snapshot, user.id)
             now = time.monotonic()
             changed = False
             for doc_id, state in current.items():
                 if last.get(doc_id) == state:
                     continue
                 changed = True
-                db = SessionLocal()
-                try:
-                    doc = db.get(Document, doc_id)
-                    if doc is not None and doc.user_id == user.id:
-                        yield sse_line("document", document_out(doc))
-                finally:
-                    db.close()
+                payload = await asyncio.to_thread(_document_event_payload, user.id, doc_id)
+                if payload is not None:
+                    yield sse_line("document", payload)
             for doc_id in [k for k in last if k not in current]:
                 changed = True
                 yield sse_line("document_deleted", {"id": doc_id})
@@ -683,7 +753,7 @@ def document_events(user: User = Depends(get_current_user)) -> StreamingResponse
 def get_document(
     document_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)
 ) -> dict[str, Any]:
-    doc = _get_doc(db, user.id, document_id)
+    doc = _get_doc(db, user.id, document_id, allow_workspace=True)
     return {"document": _serialize(db, doc)}
 
 
@@ -694,7 +764,7 @@ def download_document(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> StreamingResponse:
-    doc = _get_doc(db, user.id, document_id)
+    doc = _get_doc(db, user.id, document_id, allow_workspace=True)
     storage = get_storage()
     try:
         exists = storage.exists(doc.storage_key)
@@ -720,14 +790,16 @@ def download_document(
             except Exception:
                 pass
 
-    ascii_name = re.sub(r"[^A-Za-z0-9._ -]", "_", doc.original_name) or "document.pdf"
-    disposition = "attachment" if download else "inline"
+    ext = extension_of(doc.original_name) or ".pdf"
+    media_type = MIME_BY_EXTENSION.get(ext, "application/octet-stream")
+    ascii_name = re.sub(r"[^A-Za-z0-9._ -]", "_", doc.original_name) or f"document{ext}"
+    disposition = "inline" if (not download and ext == ".pdf") else "attachment"
     headers = {
         "Content-Disposition": f"{disposition}; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(doc.original_name)}",
         "Cache-Control": "private, max-age=300",
         "X-Content-Type-Options": "nosniff",
     }
-    return StreamingResponse(iter_file(), media_type="application/pdf", headers=headers)
+    return StreamingResponse(iter_file(), media_type=media_type, headers=headers)
 
 
 @router.patch("/{document_id}")

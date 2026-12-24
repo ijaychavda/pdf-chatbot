@@ -21,7 +21,7 @@ Works with **zero API keys** — local embeddings and extractive quiz generation
 
 | Layer | Stack |
 | --- | --- |
-| Frontend | Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS v4, motion, react-pdf |
+| Frontend | Next.js 15 (App Router), React 19, TypeScript, Tailwind CSS v4, framer-motion, react-pdf |
 | Backend | FastAPI, SQLAlchemy 2, Alembic, SQLite (PostgreSQL + pgvector optional), PyMuPDF, pdfplumber, argon2-cffi, PyJWT, optional Redis |
 | Deployment | Docker Compose (web + api + PostgreSQL/pgvector + Redis), see [DEPLOYMENT.md](DEPLOYMENT.md) |
 | Retrieval | Local dense embeddings + BM25 keyword search, reciprocal-rank fusion; optional OpenAI-compatible LLM / embeddings; optional Tesseract OCR |
@@ -77,7 +77,7 @@ npm run dev
 ```
 
 - App: <http://localhost:3000>
-- `/backend/*` is proxied to `http://127.0.0.1:8000` (override with `API_PROXY_TARGET`).
+- `/api/*` is proxied to `http://127.0.0.1:8000` (override with `API_PROXY_TARGET`).
 
 ### Demo account
 

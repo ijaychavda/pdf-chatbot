@@ -63,6 +63,7 @@ from app.schemas import (
 )
 from app.serializers import admin_user_out, iso, storage_used_bytes, user_out
 from app.services.audit import audit_out, record_audit
+from app.core.sql_utils import like_pattern
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -146,12 +147,12 @@ def _users_stmt(
     ).outerjoin(usage, usage.c.uid == User.id)
 
     if search and search.strip():
-        needle = f"%{search.strip()}%"
+        needle = like_pattern(search.strip())
         stmt = stmt.where(
             or_(
-                User.full_name.ilike(needle),
-                User.email.ilike(needle),
-                User.id.ilike(needle),
+                User.full_name.ilike(needle, escape="\\"),
+                User.email.ilike(needle, escape="\\"),
+                User.id.ilike(needle, escape="\\"),
             )
         )
     if role and role not in {"all", ""}:
@@ -528,6 +529,8 @@ def update_admin_user(
                     detail="An account with this email already exists.",
                 )
             target.email = email
+            if "email_verified" not in fields:
+                target.email_verified = False
     if "role" in fields and payload.role is not None and payload.role != target.role:
         ensure_super_admin_for_role_change(actor, old_role=target.role, new_role=payload.role)
         if actor.id == target.id:
@@ -781,6 +784,7 @@ def impersonate_user(
         user_agent=request.headers.get("user-agent", ""),
         ip_address=client_ip(request),
         expires_at=expires_at,
+        impersonator_id=actor.id,
         last_used_at=now,
         created_at=now,
     )
@@ -829,19 +833,25 @@ def stop_impersonation(
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     impersonator_id = getattr(request.state, "impersonator_id", None)
-    if not impersonator_id:
+    current_sid = getattr(request.state, "session_id", None)
+    if not impersonator_id or not current_sid:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="You aren't impersonating anyone.",
         )
+    current_session = db.get(UserSession, current_sid)
+    if (
+        current_session is None
+        or current_session.user_id != user.id
+        or current_session.impersonator_id != impersonator_id
+    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not an active impersonation session.")
     actor = db.get(User, impersonator_id)
-    if actor is None or (actor.status or "active") != "active":
+    if actor is None or (actor.status or "active") != "active" or actor.role != "super_admin":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=SESSION_EXPIRED_DETAIL)
     settings = get_settings()
     now = utcnow()
-    current_sid = getattr(request.state, "session_id", None)
-    if current_sid:
-        _revoke_user_sessions(db, user.id, now, session_id=current_sid)
+    _revoke_user_sessions(db, user.id, now, session_id=current_sid)
     raw_refresh = generate_token(48)
     expires_at = now + timedelta(days=settings.refresh_token_expire_days)
     ua = request.headers.get("user-agent", "")

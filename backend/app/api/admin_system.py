@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, require_admin, require_moderator
+from app.api.deps import ensure_can_manage_user, get_current_user, require_admin, require_moderator
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.security import clear_auth_cookies
@@ -30,6 +30,7 @@ from app.models import (
 )
 from app.serializers import iso
 from app.services.audit import audit_out, record_audit
+from app.core.sql_utils import like_pattern
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -235,12 +236,12 @@ def _audit_filters(
     if target_id:
         stmt = stmt.where(AuditLog.target_id == target_id)
     if search and search.strip():
-        needle = f"%{search.strip()}%"
+        needle = like_pattern(search.strip())
         stmt = stmt.where(
             or_(
-                AuditLog.action.ilike(needle),
-                AuditLog.actor_email.ilike(needle),
-                AuditLog.target_id.ilike(needle),
+                AuditLog.action.ilike(needle, escape="\\"),
+                AuditLog.actor_email.ilike(needle, escape="\\"),
+                AuditLog.target_id.ilike(needle, escape="\\"),
             )
         )
     if date_from is not None:
@@ -375,13 +376,13 @@ def list_admin_sessions(
     if user_id:
         stmt = stmt.where(UserSession.user_id == user_id)
     if search and search.strip():
-        needle = f"%{search.strip()}%"
+        needle = like_pattern(search.strip())
         stmt = stmt.where(
             or_(
-                User.email.ilike(needle),
-                User.full_name.ilike(needle),
-                UserSession.ip_address.ilike(needle),
-                UserSession.device_label.ilike(needle),
+                User.email.ilike(needle, escape="\\"),
+                User.full_name.ilike(needle, escape="\\"),
+                UserSession.ip_address.ilike(needle, escape="\\"),
+                UserSession.device_label.ilike(needle, escape="\\"),
             )
         )
     total = int(db.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
@@ -420,6 +421,10 @@ def revoke_admin_session(
     session = db.get(UserSession, session_id)
     if session is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found.")
+    owner = db.get(User, session.user_id)
+    if owner is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session owner not found.")
+    ensure_can_manage_user(actor, owner)
     now = utcnow()
     revoked = False
     if session.revoked_at is None:

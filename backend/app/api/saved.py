@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
 from app.core.db import get_db
-from app.core.sql_utils import json_array_contains
+from app.core.sql_utils import like_pattern, json_array_contains
 from app.models import Conversation, Document, Message, SavedNote, User, utcnow
 from app.schemas import SavedNoteCreate, SavedNoteUpdate
 from app.serializers import saved_out
@@ -65,16 +65,18 @@ def list_saved(
     dialect = db.get_bind().dialect.name
     stmt = select(SavedNote).where(SavedNote.user_id == user.id)
     if search and search.strip():
-        needle = f"%{search.strip()}%"
+        needle = like_pattern(search.strip())
         stmt = stmt.where(
-            SavedNote.title.ilike(needle)
-            | SavedNote.content.ilike(needle)
-            | cast(SavedNote.citations_json, Text).ilike(needle)
+            SavedNote.title.ilike(needle, escape="\\")
+            | SavedNote.content.ilike(needle, escape="\\")
+            | cast(SavedNote.citations_json, Text).ilike(needle, escape="\\")
         )
     if tag and tag.strip():
         stmt = stmt.where(json_array_contains(SavedNote.tags, tag.strip(), dialect_name=dialect))
     if document_id:
-        stmt = stmt.where(cast(SavedNote.citations_json, Text).ilike(f'%"{document_id}"%'))
+        stmt = stmt.where(
+            cast(SavedNote.citations_json, Text).ilike(like_pattern(f'"{document_id}"'), escape="\\")
+        )
     if folder and folder.strip():
         stmt = stmt.where(SavedNote.folder == folder.strip())
 

@@ -1,24 +1,25 @@
-import path from "node:path";
 import type { NextConfig } from "next";
 
-const API_PROXY_TARGET = process.env.API_PROXY_TARGET || "http://127.0.0.1:8000";
+const apiOrigin =
+  process.env.API_PROXY_TARGET || process.env.NEXT_PUBLIC_API_ORIGIN || "http://127.0.0.1:8000";
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
-  poweredByHeader: false,
-  turbopack: {
-    root: path.join(__dirname, ".."),
+  images: {
+    unoptimized: true,
   },
-  agentRules: false,
-  devIndicators: false,
-  experimental: {
-    agentUpgrade: false,
+  webpack: (config) => {
+    config.resolve.alias = {
+      ...config.resolve.alias,
+      canvas: false,
+    };
+    return config;
   },
   async rewrites() {
     return [
       {
-        source: "/backend/:path*",
-        destination: `${API_PROXY_TARGET}/:path*`,
+        source: "/api/:path*",
+        destination: `${apiOrigin}/api/:path*`,
       },
     ];
   },

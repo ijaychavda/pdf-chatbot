@@ -29,7 +29,6 @@ SETTING_CATEGORIES: dict[str, str] = {
     "embedding_base_url": "providers",
     "embedding_api_key": "providers",
     "embedding_model": "providers",
-    "embedding_dim": "providers",
     "embedding_backend": "providers",
     "local_embedding_model": "providers",
     "reranker_enabled": "providers",
@@ -70,6 +69,16 @@ _cache_lock = threading.Lock()
 _cache: dict[str, Any] | None = None
 _cache_at = 0.0
 _CACHE_TTL_SECONDS = 5.0
+_original_defaults: dict[str, Any] | None = None
+
+
+def _original_default(key: str) -> Any:
+    """Environment-level default captured before any runtime overrides mutate Settings."""
+    global _original_defaults
+    if _original_defaults is None:
+        settings = get_settings()
+        _original_defaults = {k: getattr(settings, k, None) for k in DEFAULT_KEYS}
+    return _original_defaults.get(key)
 
 
 # --------------------------------------------------------------------------- secret encryption
@@ -135,12 +144,14 @@ def invalidate_cache() -> None:
 
 
 def _default_value(key: str) -> Any:
-    return getattr(get_settings(), key, None)
+    return _original_default(key)
 
 
 def _load_overrides(db: Session) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for row in db.scalars(select(SystemSetting)).all():
+        if row.key not in DEFAULT_KEYS:
+            continue
         value = decrypt_secret(row.value_json) if row.is_secret and isinstance(row.value_json, str) else row.value_json
         out[row.key] = value
     return out
@@ -258,13 +269,15 @@ def is_feature_enabled(db: Session, key: str, user: Any = None) -> bool:
     return bucket < pct
 
 
-def active_announcements(db: Session) -> list[dict[str, Any]]:
+def active_announcements(db: Session, *, role: str | None = None) -> list[dict[str, Any]]:
     from app.models import Announcement
 
     now = utcnow()
     rows = db.scalars(select(Announcement).where(Announcement.is_active.is_(True))).all()
     out: list[dict[str, Any]] = []
     for row in rows:
+        if row.target_role and row.target_role != role:
+            continue
         if row.starts_at is not None and row.starts_at > now:
             continue
         if row.ends_at is not None and row.ends_at < now:
@@ -281,8 +294,8 @@ def active_announcements(db: Session) -> list[dict[str, Any]]:
     return out
 
 
-def apply_runtime_overrides(db: Session | None = None) -> None:
-    """Apply DB runtime overrides onto the cached Settings object for hot reload."""
+def apply_runtime_overrides(db: Session | None = None) -> bool:
+    """Apply DB runtime overrides onto the cached Settings object. Returns True when values changed."""
     own = False
     if db is None:
         from app.core.db import SessionLocal
@@ -295,11 +308,23 @@ def apply_runtime_overrides(db: Session | None = None) -> None:
         if own:
             db.close()
     settings = get_settings()
+    changed = False
     for key, value in merged.items():
-        if value is None:
+        if key not in DEFAULT_KEYS or value is None:
             continue
-        if hasattr(settings, key):
+        if hasattr(settings, key) and getattr(settings, key) != value:
             try:
                 setattr(settings, key, value)
+                changed = True
             except Exception:
                 pass
+    if changed:
+        try:
+            from app.services.embeddings import reset_embedder
+            from app.services.llm import reset_llm
+
+            reset_embedder()
+            reset_llm()
+        except Exception:
+            pass
+    return changed

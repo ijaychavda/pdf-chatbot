@@ -1,0 +1,1000 @@
+import { apiDownload, apiFetch, ApiError } from "@/lib/api";
+import type {
+  AdminOverview,
+  AdminSystemData,
+  AdminUserRow,
+  AuditLogRow,
+  ChatMessage,
+  Citation,
+  Collection,
+  ConversationDetail,
+  ConversationSummary,
+  DashboardSummary,
+  PdfDocument,
+  QABank,
+  QuizAttempt,
+  QuizQuestion,
+  QuizSummary,
+  SavedNote,
+  SessionInfo,
+  SystemInfo,
+  User,
+  UserPreferences,
+} from "@/lib/types";
+
+const API = "/api/v1";
+
+/* ------------------------------------------------------------------ auth / user */
+
+export function normalizePreferences(raw: Record<string, unknown> | null | undefined): UserPreferences {
+  const prefs = raw || {};
+  const citationCount = Number(prefs.citation_count ?? prefs.top_k ?? 6);
+  return {
+    theme: (prefs.theme as UserPreferences["theme"]) || "system",
+    accent: String(prefs.accent || "blue"),
+    response_style: (prefs.response_style as UserPreferences["response_style"]) || "balanced",
+    strict_grounding: prefs.strict_grounding !== false,
+    inline_citations: prefs.inline_citations !== false,
+    top_k: Number.isFinite(citationCount) ? citationCount : 6,
+    embedding_backend: String(prefs.embedding_backend || "local"),
+    density: (prefs.density as UserPreferences["density"]) || "comfortable",
+  };
+}
+
+export function normalizeUser(raw: Record<string, unknown>): User {
+  const roleRaw = String(raw.role || "user");
+  const prefsRaw = (raw.preferences as Record<string, unknown> | null | undefined) || {};
+  const provider = String(
+    raw.auth_provider || (prefsRaw.oauth_provider === "google" ? "google" : "password"),
+  );
+  const quota = Number(raw.storage_quota_b ?? raw.storage_quota_bytes ?? 0);
+  return {
+    id: String(raw.id),
+    email: String(raw.email || ""),
+    full_name: String(raw.full_name || "User"),
+    avatar_url: (raw.avatar_url as string | null) ?? null,
+    auth_provider: provider,
+    role: ["admin", "super_admin", "moderator"].includes(roleRaw) ? "admin" : "user",
+    status: raw.status === "suspended" ? "suspended" : "active",
+    has_password: raw.has_password === undefined ? true : Boolean(raw.has_password),
+    preferences: normalizePreferences(prefsRaw),
+    storage_quota_b: quota,
+    created_at: String(raw.created_at || new Date().toISOString()),
+  };
+}
+
+export async function getMe(): Promise<User> {
+  const data = await apiFetch<{ user: Record<string, unknown> }>(`${API}/me`);
+  return normalizeUser(data.user);
+}
+
+export async function getSystemInfo(): Promise<SystemInfo> {
+  const [providersRes, healthRes] = await Promise.allSettled([
+    apiFetch<{ google: boolean; apple: boolean; demo: boolean }>(`${API}/auth/providers`),
+    apiFetch<Record<string, unknown>>(`${API}/health`),
+  ]);
+  const configured = providersRes.status === "fulfilled" ? Boolean(providersRes.value.google) : false;
+  const health = healthRes.status === "fulfilled" ? healthRes.value : {};
+  return {
+    google_oauth_configured: configured,
+    google_redirect_uri:
+      typeof window !== "undefined" ? `${window.location.origin}/auth/callback/google` : "",
+    llm_provider: String(health.llm_model || (health.ai_mode === "provider" ? "provider" : "local-hybrid-rag")),
+    embedding_backend: String(health.embedding_model || health.embedding_mode || "local"),
+    max_upload_mb: 50,
+    max_files_per_batch: 10,
+  };
+}
+
+export async function getGoogleAuthInfo(): Promise<{
+  configured: boolean;
+  redirect_uri: string;
+  js_origin: string;
+}> {
+  const providers = await apiFetch<{ google: boolean }>(`${API}/auth/providers`);
+  const origin = typeof window !== "undefined" ? window.location.origin : "";
+  return {
+    configured: Boolean(providers.google),
+    redirect_uri: `${origin}/auth/callback/google`,
+    js_origin: origin,
+  };
+}
+
+export async function startGoogleOAuth(): Promise<string | null> {
+  const res = await apiFetch<{ oauth_url?: string }>(`${API}/auth/oauth/google`, {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+  return res.oauth_url || null;
+}
+
+export async function completeGoogleOAuth(code: string, state: string): Promise<User> {
+  const data = await apiFetch<{ user: Record<string, unknown> }>(
+    `${API}/auth/callback/google?code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}`,
+  );
+  return normalizeUser(data.user);
+}
+
+export async function updatePreferences(patch: Record<string, unknown>): Promise<User> {
+  const mapped: Record<string, unknown> = {};
+  if ("theme" in patch) mapped.theme = patch.theme;
+  if ("accent" in patch) mapped.accent = patch.accent;
+  if ("density" in patch) mapped.density = patch.density;
+  if ("response_style" in patch) mapped.response_style = patch.response_style;
+  if ("strict_grounding" in patch) mapped.strict_grounding = patch.strict_grounding;
+  if ("inline_citations" in patch) mapped.inline_citations = patch.inline_citations;
+  if ("top_k" in patch) mapped.citation_count = Number(patch.top_k);
+  const data = await apiFetch<{ user: Record<string, unknown> }>(`${API}/me`, {
+    method: "PATCH",
+    body: JSON.stringify({ preferences: mapped }),
+  });
+  return normalizeUser(data.user);
+}
+
+export async function updateProfile(fullName: string): Promise<User> {
+  const data = await apiFetch<{ user: Record<string, unknown> }>(`${API}/me`, {
+    method: "PATCH",
+    body: JSON.stringify({ full_name: fullName }),
+  });
+  return normalizeUser(data.user);
+}
+
+export async function listSessions(): Promise<SessionInfo[]> {
+  const data = await apiFetch<{ items: Array<Record<string, unknown>> }>(`${API}/me/sessions`);
+  return (data.items || []).map((s) => ({
+    id: String(s.id),
+    device_label: String(s.device_label || "Unknown device"),
+    ip_address: (s.ip_address as string | null) ?? null,
+    expires_at: String(s.expires_at || ""),
+    created_at: String(s.created_at || ""),
+    last_active_at: String(s.last_used_at || s.last_active_at || s.created_at || ""),
+    is_current: Boolean(s.is_current),
+  }));
+}
+
+export async function revokeSession(id: string): Promise<void> {
+  await apiFetch(`${API}/me/sessions/${id}`, { method: "DELETE" });
+}
+
+export async function deleteAccount(password?: string): Promise<void> {
+  await apiFetch(`${API}/me`, {
+    method: "DELETE",
+    body: JSON.stringify(password ? { password } : {}),
+  });
+}
+
+/* ------------------------------------------------------------------ collections / documents */
+
+export function normalizeCollection(raw: Record<string, unknown>): Collection {
+  return {
+    id: String(raw.id),
+    name: String(raw.name || "Collection"),
+    color: String(raw.color || "#007AFF"),
+    icon: String(raw.icon || "folder"),
+    doc_count: Number(raw.doc_count ?? raw.document_count ?? 0),
+    created_at: raw.created_at ? String(raw.created_at) : undefined,
+  };
+}
+
+export function normalizeDocument(raw: Record<string, unknown>): PdfDocument {
+  return {
+    id: String(raw.id),
+    title: String(raw.title || raw.original_name || "Untitled"),
+    original_name: String(raw.original_name || "document.pdf"),
+    size_bytes: Number(raw.size_bytes || 0),
+    page_count: Number(raw.page_count ?? 0),
+    chunk_count: Number(raw.chunk_count ?? 0),
+    word_count: typeof raw.word_count === "number" ? raw.word_count : undefined,
+    is_scanned: Boolean(raw.is_scanned),
+    status: (raw.status as PdfDocument["status"]) || "queued",
+    progress_pct: Number(raw.progress_pct ?? 0),
+    error_message: (raw.error_message as string | null) ?? null,
+    tags: Array.isArray(raw.tags) ? (raw.tags as string[]) : [],
+    collection_id: (raw.collection_id as string | null) ?? null,
+    collection_name: (raw.collection_name as string | null) ?? null,
+    collection_color: (raw.collection_color as string | null) ?? null,
+    preview_text: typeof raw.preview_text === "string" ? raw.preview_text : "",
+    created_at: raw.created_at ? String(raw.created_at) : undefined,
+    updated_at: raw.updated_at ? String(raw.updated_at) : undefined,
+  };
+}
+
+export async function listCollections(): Promise<{ collections: Collection[] }> {
+  const data = await apiFetch<{ items: Array<Record<string, unknown>> }>(`${API}/collections`);
+  return { collections: (data.items || []).map(normalizeCollection) };
+}
+
+export async function createCollection(payload: { name: string; color?: string }): Promise<{ collection: Collection }> {
+  const data = await apiFetch<{ collection: Record<string, unknown> }>(`${API}/collections`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return { collection: normalizeCollection(data.collection) };
+}
+
+export async function listDocuments(params: {
+  search?: string;
+  status?: string;
+  collection_id?: string | null;
+  sort?: string;
+  limit?: number;
+} = {}): Promise<{ documents: PdfDocument[] }> {
+  const sp = new URLSearchParams();
+  if (params.search?.trim()) sp.set("search", params.search.trim());
+  if (params.status && params.status !== "all") sp.set("status", params.status);
+  if (params.collection_id && params.collection_id !== "all") sp.set("collection_id", params.collection_id);
+  sp.set("sort", params.sort || "newest");
+  sp.set("limit", String(params.limit || 200));
+  const data = await apiFetch<{ items: Array<Record<string, unknown>> }>(`${API}/documents?${sp.toString()}`);
+  return { documents: (data.items || []).map(normalizeDocument) };
+}
+
+export async function uploadDocuments(files: File[], collectionId?: string | null) {
+  const form = new FormData();
+  files.forEach((file) => form.append("files", file, file.name));
+  if (collectionId) form.append("collection_id", collectionId);
+  const data = await apiFetch<{
+    items: Array<{
+      filename: string;
+      document: Record<string, unknown> | null;
+      duplicate: boolean;
+      error: string | null;
+      error_code: string | null;
+    }>;
+  }>(`${API}/documents/upload`, { method: "POST", body: form });
+  return {
+    results: (data.items || []).map((item) => {
+      const doc = item.document ? normalizeDocument(item.document) : undefined;
+      const status: "ready" | "duplicate" | "failed" | "error" = item.duplicate
+        ? "duplicate"
+        : item.error || !doc
+          ? "error"
+          : doc.status === "failed"
+            ? "failed"
+            : "ready";
+      return {
+        file_name: item.filename,
+        status,
+        document_id: doc?.id,
+        is_scanned: doc?.is_scanned,
+        error: item.error || undefined,
+        document: doc,
+      };
+    }),
+  };
+}
+
+export async function deleteDocuments(documentIds: string[]): Promise<void> {
+  await apiFetch(`${API}/documents/bulk`, {
+    method: "POST",
+    body: JSON.stringify({ action: "delete", document_ids: documentIds }),
+  });
+}
+
+export async function importDocumentFromUrl(url: string, collectionId?: string | null) {
+  return apiFetch<{ document: Record<string, unknown>; duplicate?: boolean }>(`${API}/documents/import-url`, {
+    method: "POST",
+    body: JSON.stringify({ url, collection_id: collectionId || null }),
+  });
+}
+
+export async function downloadDocument(documentId: string, filename?: string): Promise<void> {
+  const res = await apiDownload(`${API}/documents/${documentId}/file?download=true`);
+  const url = URL.createObjectURL(res.blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = res.filename || filename || "document.pdf";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+/* ------------------------------------------------------------------ dashboard */
+
+export function normalizeCitation(raw: Record<string, unknown>): Citation {
+  const page = Number(raw.page_number ?? raw.page ?? 1) || 1;
+  return {
+    id: raw.id ? String(raw.id) : undefined,
+    chunk_id: raw.chunk_id ? String(raw.chunk_id) : null,
+    document_id: raw.document_id ? String(raw.document_id) : null,
+    document_name: String(raw.document_name || raw.document_title || "Document"),
+    page_number: page,
+    section_title: (raw.section_title ?? raw.section ?? null) as string | null,
+    snippet: String(raw.snippet || ""),
+    citation_num: Number(raw.citation_num ?? raw.num ?? 0) || 1,
+    score: typeof raw.score === "number" ? raw.score : null,
+  };
+}
+
+export function normalizeMessage(raw: Record<string, unknown>): ChatMessage {
+  const citationsRaw = Array.isArray(raw.citations) ? raw.citations : [];
+  return {
+    id: String(raw.id),
+    role: (raw.role as ChatMessage["role"]) || "assistant",
+    content: String(raw.content || ""),
+    mode: (raw.mode as string | null) ?? null,
+    model_name: (raw.model_name as string | null) ?? null,
+    latency_ms: typeof raw.latency_ms === "number" ? raw.latency_ms : null,
+    feedback: typeof raw.feedback === "number" ? raw.feedback : null,
+    followups: Array.isArray(raw.followups)
+      ? (raw.followups as unknown[]).map(String)
+      : Array.isArray(raw.suggested_followups)
+        ? (raw.suggested_followups as unknown[]).map(String)
+        : [],
+    citations: citationsRaw.map((c) => normalizeCitation(c as Record<string, unknown>)),
+    created_at: String(raw.created_at || new Date().toISOString()),
+  };
+}
+
+export function normalizeConversationSummary(raw: Record<string, unknown>): ConversationSummary {
+  const docs = Array.isArray(raw.documents) ? raw.documents : [];
+  return {
+    id: String(raw.id),
+    title: String(raw.title || "New Chat"),
+    scope_mode: (raw.scope_mode as ConversationSummary["scope_mode"]) || "all",
+    collection_id: (raw.collection_id as string | null) ?? null,
+    is_pinned: Boolean(raw.is_pinned),
+    is_archived: Boolean(raw.is_archived),
+    last_msg_at: String(raw.last_msg_at || raw.updated_at || raw.created_at || new Date().toISOString()),
+    created_at: String(raw.created_at || new Date().toISOString()),
+    doc_count: Number(raw.doc_count ?? docs.length ?? 0),
+    message_count: Number(raw.message_count ?? 0),
+    last_message: (raw.last_message ?? raw.last_message_preview ?? null) as string | null,
+    doc_names: docs
+      .map((d) => String((d as Record<string, unknown>).title || ""))
+      .filter(Boolean),
+  };
+}
+
+export function normalizeConversationDetail(raw: Record<string, unknown>): ConversationDetail {
+  const base = raw.conversation && typeof raw.conversation === "object"
+    ? (raw.conversation as Record<string, unknown>)
+    : raw;
+  const summary = normalizeConversationSummary(base);
+  const docsRaw = Array.isArray(raw.documents) ? raw.documents : Array.isArray(base.documents) ? base.documents : [];
+  const msgsRaw = Array.isArray(raw.messages) ? raw.messages : Array.isArray(base.messages) ? base.messages : [];
+  return {
+    id: summary.id,
+    title: summary.title,
+    scope_mode: summary.scope_mode,
+    collection_id: summary.collection_id,
+    is_pinned: summary.is_pinned,
+    is_archived: summary.is_archived,
+    last_msg_at: summary.last_msg_at,
+    created_at: summary.created_at,
+    documents: docsRaw.map((d) => normalizeDocument(d as Record<string, unknown>)),
+    messages: msgsRaw.map((m) => normalizeMessage(m as Record<string, unknown>)),
+  };
+}
+
+export async function getDashboard(): Promise<DashboardSummary> {
+  const [dashRes, statsRes, qaRes, system] = await Promise.all([
+    apiFetch<{
+      kpis: Record<string, number>;
+      recent_documents: Array<Record<string, unknown>>;
+      recent_conversations: Array<Record<string, unknown>>;
+      collections: Array<Record<string, unknown>>;
+    }>(`${API}/dashboard/summary`),
+    apiFetch<{ quizzes_taken: number; average_score: number }>(`${API}/quiz/stats`).catch(() => ({
+      quizzes_taken: 0,
+      average_score: 0,
+    })),
+    apiFetch<{ banks: unknown[] }>(`${API}/qa`).catch(() => ({ banks: [] })),
+    getSystemInfo(),
+  ]);
+  const k = dashRes.kpis || {};
+  return {
+    stats: {
+      total_docs: Number(k.documents_total || 0),
+      ready_docs: Number(k.documents_ready || 0),
+      total_pages: Number(k.pages_indexed || 0),
+      total_chunks: Number(k.chunks_total || 0),
+      total_chats: Number(k.conversations_total || 0),
+      total_saved: Number(k.saved_total || 0),
+      total_qa_sets: qaRes.banks.length,
+      total_quiz_attempts: Number(statsRes.quizzes_taken || 0),
+      avg_quiz_score: Number(statsRes.average_score || 0),
+      storage_used_b: Number(k.storage_used_bytes || 0),
+      storage_quota_b: Number(k.storage_quota_bytes || 0),
+    },
+    recent_documents: (dashRes.recent_documents || []).map((d) => normalizeDocument(d)),
+    recent_chats: (dashRes.recent_conversations || []).map((c) => normalizeConversationSummary(c)),
+    collections: (dashRes.collections || []).map((c) => normalizeCollection(c)),
+    activities: [],
+    system,
+  };
+}
+
+/* ------------------------------------------------------------------ conversations */
+
+export async function listConversations(params: { search?: string; document_id?: string } = {}): Promise<{
+  conversations: ConversationSummary[];
+}> {
+  const sp = new URLSearchParams();
+  if (params.search?.trim()) sp.set("search", params.search.trim());
+  if (params.document_id && params.document_id !== "all") sp.set("document_id", params.document_id);
+  sp.set("filter", "all");
+  sp.set("limit", "200");
+  const data = await apiFetch<{ items: Array<Record<string, unknown>> }>(`${API}/conversations?${sp.toString()}`);
+  return { conversations: (data.items || []).map((c) => normalizeConversationSummary(c)) };
+}
+
+export async function getConversationDetail(id: string): Promise<{ conversation: ConversationDetail }> {
+  const data = await apiFetch<Record<string, unknown>>(`${API}/conversations/${id}`);
+  return { conversation: normalizeConversationDetail(data) };
+}
+
+export async function createConversation(payload: {
+  title?: string;
+  scope_mode: "selected" | "collection" | "all";
+  collection_id?: string | null;
+  document_ids?: string[];
+  allow_workspace?: boolean;
+}): Promise<{ conversation: ConversationDetail }> {
+  const { allow_workspace: _allow, ...body } = payload;
+  const data = await apiFetch<Record<string, unknown>>(`${API}/conversations`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+  return { conversation: normalizeConversationDetail(data) };
+}
+
+export async function updateConversation(
+  id: string,
+  payload: {
+    title?: string;
+    scope_mode?: "selected" | "collection" | "all";
+    collection_id?: string | null;
+    document_ids?: string[];
+    is_pinned?: boolean;
+    is_archived?: boolean;
+  },
+): Promise<{ conversation: ConversationDetail }> {
+  const data = await apiFetch<Record<string, unknown>>(`${API}/conversations/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+  return { conversation: normalizeConversationDetail(data) };
+}
+
+export async function deleteConversation(id: string): Promise<void> {
+  await apiFetch(`${API}/conversations/${id}`, { method: "DELETE" });
+}
+
+export async function downloadConversationExport(id: string, format: "md" | "txt" | "pdf", title: string): Promise<void> {
+  const res = await apiDownload(`${API}/conversations/${id}/export`, {
+    method: "POST",
+    body: JSON.stringify({ format }),
+  });
+  const url = URL.createObjectURL(res.blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = res.filename || `${title.replace(/[^a-z0-9]+/gi, "_")}.${format}`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+/* ------------------------------------------------------------------ saved notes */
+
+export function normalizeSavedNote(raw: Record<string, unknown>): SavedNote {
+  const citations = Array.isArray(raw.citations) ? raw.citations : [];
+  return {
+    id: String(raw.id),
+    message_id: (raw.message_id as string | null) ?? null,
+    title: String(raw.title || "Saved answer"),
+    content: String(raw.content || ""),
+    citations: citations.map((c) => normalizeCitation(c as Record<string, unknown>)),
+    tags: Array.isArray(raw.tags) ? (raw.tags as string[]).map(String) : [],
+    created_at: String(raw.created_at || new Date().toISOString()),
+  };
+}
+
+export async function listSavedNotes(search?: string): Promise<{ notes: SavedNote[] }> {
+  const sp = new URLSearchParams();
+  if (search?.trim()) sp.set("search", search.trim());
+  sp.set("limit", "200");
+  const data = await apiFetch<{ items: Array<Record<string, unknown>> }>(`${API}/saved?${sp.toString()}`);
+  return { notes: (data.items || []).map((n) => normalizeSavedNote(n)) };
+}
+
+export async function createSavedNote(payload: {
+  message_id?: string | null;
+  title?: string;
+  content?: string;
+  citations?: unknown[];
+  tags?: string[];
+}): Promise<{ note: SavedNote }> {
+  const data = await apiFetch<{ note: Record<string, unknown> }>(`${API}/saved`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return { note: normalizeSavedNote(data.note) };
+}
+
+export async function deleteSavedNote(id: string): Promise<void> {
+  await apiFetch(`${API}/saved/${id}`, { method: "DELETE" });
+}
+
+/* ------------------------------------------------------------------ Q&A banks */
+
+export async function listQABanks(search?: string): Promise<{ banks: QABank[] }> {
+  const sp = new URLSearchParams();
+  if (search?.trim()) sp.set("search", search.trim());
+  const data = await apiFetch<{ banks: QABank[] }>(`${API}/qa${sp.toString() ? `?${sp.toString()}` : ""}`);
+  return data;
+}
+
+export async function getQABank(id: string): Promise<{ bank: QABank }> {
+  return apiFetch<{ bank: QABank }>(`${API}/qa/${id}`);
+}
+
+export async function generateQABank(document_ids: string[], style = "detailed", max_items = 40): Promise<{
+  bank: QABank;
+}> {
+  return apiFetch<{ bank: QABank }>(`${API}/qa/generate`, {
+    method: "POST",
+    body: JSON.stringify({ document_ids, style, max_items }),
+  });
+}
+
+export async function bookmarkQAItem(itemId: string, bookmarked: boolean): Promise<void> {
+  await apiFetch(`${API}/qa/items/${itemId}`, {
+    method: "PATCH",
+    body: JSON.stringify({ bookmarked }),
+  });
+}
+
+export async function deleteQABank(id: string): Promise<void> {
+  await apiFetch(`${API}/qa/${id}`, { method: "DELETE" });
+}
+
+export async function downloadQABankExport(id: string, format: "md" | "pdf", title: string): Promise<void> {
+  const res = await apiDownload(`${API}/qa/${id}/export`, {
+    method: "POST",
+    body: JSON.stringify({ format }),
+  });
+  const url = URL.createObjectURL(res.blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = res.filename || `${title.replace(/[^a-z0-9]+/gi, "_")}.${format}`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+/* ------------------------------------------------------------------ quiz */
+
+function normalizeQuizQuestion(raw: Record<string, unknown>, index: number): QuizQuestion {
+  const qtypeRaw = String(raw.question_type || "mcq");
+  const isTf = qtypeRaw === "true_false";
+  const optionsRaw = (raw.options && typeof raw.options === "object" ? raw.options : {}) as Record<string, string>;
+  const options = isTf
+    ? ["True", "False"]
+    : Object.keys(optionsRaw)
+        .sort()
+        .map((key) => String(optionsRaw[key]));
+  return {
+    id: String(raw.id || `q_${index}`),
+    question_num: index + 1,
+    document_id: (raw.document_id as string | null) ?? null,
+    document_name: String(raw.source_document || raw.document_name || ""),
+    page_number: Number(raw.source_page ?? raw.page_number ?? 1) || 1,
+    question_type: isTf ? "tf" : "mcq",
+    prompt: String(raw.question || raw.prompt || ""),
+    options,
+    correct_index: -1,
+    correct_answer: "",
+    explanation: "",
+    topic: (raw.topic as string | null) ?? null,
+    selected_index: null,
+    is_correct: undefined,
+  };
+}
+
+function normalizeQuizSummary(raw: Record<string, unknown>): QuizSummary {
+  const config = (raw.config && typeof raw.config === "object" ? raw.config : {}) as Record<string, unknown>;
+  const questionsRaw = Array.isArray(raw.questions) ? raw.questions : [];
+  const result = raw.result && typeof raw.result === "object" ? (raw.result as Record<string, unknown>) : null;
+  return {
+    id: String(raw.quiz_id || raw.id || ""),
+    title: String(raw.title || "Practice Quiz"),
+    source_label: String(raw.source_label || (config.source_scope === "all_pdfs" ? "All PDFs" : "Selected PDFs")),
+    document_ids: Array.isArray(config.selected_pdf_ids) ? (config.selected_pdf_ids as string[]) : [],
+    difficulty: String(config.difficulty || "medium"),
+    quiz_type: String(config.question_type || "mcq"),
+    question_count: Number(raw.total_questions || questionsRaw.length || 0),
+    time_limit_sec: Math.max(60, Number(raw.total_questions || questionsRaw.length || 6) * 60),
+    is_pinned: false,
+    created_at: String(raw.created_at || raw.started_at || new Date().toISOString()),
+    latest_score: result ? Number(result.percentage ?? 0) : null,
+    latest_passed: result ? Boolean(result.passed) : null,
+    attempt_count: raw.status === "completed" ? 1 : 0,
+    questions: questionsRaw.map((q, idx) => normalizeQuizQuestion(q as Record<string, unknown>, idx)),
+  };
+}
+
+function resultToAttempt(
+  result: Record<string, unknown>,
+  quizId: string,
+  title: string,
+): QuizAttempt {
+  const details = Array.isArray(result.questions_details) ? result.questions_details : [];
+  const byPage = new Map<number, { correct: number; total: number }>();
+  for (const raw of details) {
+    const q = raw as Record<string, unknown>;
+    const page = Number(q.source_page || 1) || 1;
+    const entry = byPage.get(page) || { correct: 0, total: 0 };
+    entry.total += 1;
+    if (q.is_correct) entry.correct += 1;
+    byPage.set(page, entry);
+  }
+  const page_breakdown = Array.from(byPage.entries()).map(([page, stat]) => ({
+    label: `p.${page}`,
+    page_number: page,
+    correct: stat.correct,
+    total: stat.total,
+    accuracy_pct: Math.round((stat.correct / Math.max(1, stat.total)) * 100),
+  }));
+  const score = Number(result.score || 0);
+  const total = Number(result.total || 0);
+  const percentage = Number(result.percentage ?? (total ? (score / total) * 100 : 0));
+  return {
+    id: String(result.attempt_id || quizId),
+    quiz_id: String(result.attempt_id || quizId),
+    quiz_title: title || "Practice Quiz",
+    score_pct: Math.round(percentage),
+    correct_count: score,
+    total_count: total,
+    passed: Boolean(result.passed ?? percentage >= 70),
+    time_taken_sec: Number(result.time_taken_seconds || 0),
+    page_breakdown,
+    created_at: new Date().toISOString(),
+  };
+}
+
+const QUIZ_STORE_KEY = "pdfchat_quiz_ids_v2";
+
+function rememberQuizId(id: string) {
+  if (typeof window === "undefined" || !id) return;
+  try {
+    const raw = window.localStorage.getItem(QUIZ_STORE_KEY);
+    const ids: string[] = raw ? (JSON.parse(raw) as string[]) : [];
+    if (!ids.includes(id)) ids.unshift(id);
+    window.localStorage.setItem(QUIZ_STORE_KEY, JSON.stringify(ids.slice(0, 20)));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function storedQuizIds(): string[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(QUIZ_STORE_KEY);
+    const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+    return Array.isArray(parsed) ? parsed.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function generateQuiz(payload: {
+  document_ids: string[];
+  count: number;
+  difficulty: "easy" | "medium" | "hard" | "mixed";
+  quiz_type: "mcq" | "tf" | "mixed";
+}): Promise<{ quiz: QuizSummary }> {
+  const docIds = Array.from(new Set(payload.document_ids || [])).filter(Boolean);
+  const questionType = payload.quiz_type === "tf" ? "true_false" : "mcq";
+  const body = {
+    question_count: Math.min(30, Math.max(5, payload.count || 10)),
+    difficulty: payload.difficulty || "mixed",
+    question_type: questionType,
+    include_timer: false,
+    source_scope: docIds.length === 1 ? "single_pdf" : "all_pdfs",
+    selected_pdf_ids: docIds,
+    collection_id: null,
+  };
+  const raw = await apiFetch<Record<string, unknown>>(`${API}/quiz/generate`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+  const quiz = normalizeQuizSummary(raw);
+  rememberQuizId(quiz.id);
+  return { quiz };
+}
+
+export async function getQuizAttempt(quizId: string): Promise<{ quiz: QuizSummary; attempt: QuizAttempt | null }> {
+  const raw = await apiFetch<Record<string, unknown>>(`${API}/quiz/${quizId}`);
+  const quiz = normalizeQuizSummary(raw);
+  const result = raw.result && typeof raw.result === "object" ? (raw.result as Record<string, unknown>) : null;
+  const attempt = result ? resultToAttempt(result, quiz.id, quiz.title) : null;
+  if (attempt?.passed !== undefined) quiz.latest_score = attempt.score_pct;
+  rememberQuizId(quizId);
+  return { quiz, attempt };
+}
+
+export async function submitQuiz(
+  quizId: string,
+  answers: Record<string, number>,
+  quiz: QuizSummary,
+): Promise<{ attempt: QuizAttempt }> {
+  const converted: Record<string, unknown> = {};
+  const questions = quiz.questions || [];
+  for (const q of questions) {
+    const value = answers[q.id];
+    if (value === undefined || value === null) continue;
+    if (q.question_type === "tf") {
+      converted[q.id] = value === 0;
+    } else {
+      converted[q.id] = value;
+    }
+  }
+  const raw = await apiFetch<Record<string, unknown>>(`${API}/quiz/${quizId}/submit`, {
+    method: "POST",
+    body: JSON.stringify({ answers: converted }),
+  });
+  return { attempt: resultToAttempt(raw, quizId, quiz.title) };
+}
+
+export async function listQuizAttempts(): Promise<{ attempts: QuizAttempt[] }> {
+  const data = await apiFetch<{
+    items: Array<{
+      id: string;
+      score: number;
+      total: number;
+      percentage: number;
+      passed: boolean;
+      source_titles: string[];
+      completed_at?: string | null;
+      started_at?: string | null;
+      time_taken_seconds?: number | null;
+      quiz_id?: string;
+    }>;
+  }>(`${API}/quiz/history?limit=100`);
+  return {
+    attempts: (data.items || []).map((item) => ({
+      id: item.id,
+      quiz_id: item.quiz_id || item.id,
+      quiz_title: (item.source_titles || []).join(" + ") || "Practice Quiz",
+      score_pct: Math.round(Number(item.percentage || 0)),
+      correct_count: Number(item.score || 0),
+      total_count: Number(item.total || 0),
+      passed: Boolean(item.passed),
+      time_taken_sec: Number(item.time_taken_seconds || 0),
+      page_breakdown: [],
+      created_at: String(item.completed_at || item.started_at || new Date().toISOString()),
+    })),
+  };
+}
+
+export async function listQuizSummaries(): Promise<QuizSummary[]> {
+  const ids = storedQuizIds();
+  const results = await Promise.allSettled(ids.map((id) => getQuizAttempt(id)));
+  const out: QuizSummary[] = [];
+  const seen = new Set<string>();
+  for (const result of results) {
+    if (result.status === "fulfilled") {
+      out.push(result.value.quiz);
+      seen.add(result.value.quiz.id);
+    }
+  }
+  const history = await listQuizAttempts().catch(() => ({ attempts: [] }));
+  for (const attempt of history.attempts) {
+    if (seen.has(attempt.quiz_id)) continue;
+    seen.add(attempt.quiz_id);
+    out.push({
+      id: attempt.quiz_id,
+      title: attempt.quiz_title,
+      source_label: "Completed attempt",
+      document_ids: [],
+      difficulty: "mixed",
+      quiz_type: "mcq",
+      question_count: attempt.total_count,
+      time_limit_sec: 600,
+      is_pinned: false,
+      created_at: attempt.created_at,
+      latest_score: attempt.score_pct,
+      latest_passed: attempt.passed,
+      attempt_count: 1,
+    });
+  }
+  return out;
+}
+
+export async function generateWeakAreasQuiz(): Promise<{ quiz: QuizSummary }> {
+  const raw = await apiFetch<Record<string, unknown>>(`${API}/quiz/weak-areas`, { method: "POST" });
+  const quiz = normalizeQuizSummary(raw);
+  rememberQuizId(quiz.id);
+  return { quiz };
+}
+
+/* ------------------------------------------------------------------ admin */
+
+export async function getAdminOverview(): Promise<AdminOverview> {
+  const [overview, queriesRes, quizzesRes, jobsRes] = await Promise.all([
+    apiFetch<Record<string, any>>(`${API}/admin/overview`),
+    apiFetch<{ points: Array<{ date: string; value: number }> }>(
+      `${API}/admin/analytics/timeseries?metric=messages&range=7d`,
+    ).catch(() => ({ points: [] })),
+    apiFetch<{ points: Array<{ date: string; value: number }> }>(
+      `${API}/admin/analytics/timeseries?metric=quizzes_generated&range=7d`,
+    ).catch(() => ({ points: [] })),
+    apiFetch<{ items: Array<Record<string, unknown>> }>(`${API}/admin/jobs?limit=5`).catch(() => ({ items: [] })),
+  ]);
+  const byDate = new Map<string, { day: string; queries: number; quizzes: number }>();
+  for (const point of queriesRes.points || []) {
+    byDate.set(point.date, { day: point.date.slice(5), queries: Number(point.value || 0), quizzes: 0 });
+  }
+  for (const point of quizzesRes.points || []) {
+    const entry = byDate.get(point.date) || { day: point.date.slice(5), queries: 0, quizzes: 0 };
+    entry.quizzes = Number(point.value || 0);
+    byDate.set(point.date, entry);
+  }
+  const trend = Array.from(byDate.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([, value]) => value);
+  const byStatus = (overview.documents?.by_status || {}) as Record<string, number>;
+  const active = Number(byStatus.queued || 0) + Number(byStatus.parsing || 0) + Number(byStatus.ocr || 0) + Number(byStatus.indexing || 0);
+  const failed = Number(byStatus.failed || 0);
+  const ai = overview.ai || {};
+  const system = overview.system || {};
+  const jobs = (jobsRes.items || []).map((job) => ({
+    id: String(job.id || job.document_id || ""),
+    title: String(job.document_title || job.document_original_name || "Document"),
+    original_name: String(job.document_original_name || job.document_title || "Document"),
+    status: String(job.status || "queued"),
+    progress_pct: Number(job.progress_pct || 0),
+    page_count: Number(job.page_count || 0),
+    updated_at: String(job.finished_at || job.started_at || job.created_at || new Date().toISOString()),
+  }));
+  return {
+    kpis: {
+      total_users: Number(overview.users?.total || 0),
+      total_docs: Number(overview.documents?.total || 0),
+      total_storage_b: Number(overview.storage?.used_bytes || 0),
+      uptime_pct: system.status === "ok" ? "99.9%" : "Degraded",
+      avg_ttft_s: Number(ai.avg_latency_ms ? (Number(ai.avg_latency_ms) / 1000).toFixed(2) : 0),
+      total_queries: Number(overview.content?.messages || 0),
+      total_quiz_attempts: Number(ai.quizzes_total || 0),
+    },
+    trend,
+    queue: {
+      health: failed === 0 ? "Healthy" : `${failed} failed`,
+      active,
+      failed,
+      indexed_today: Number(overview.documents?.ready || 0),
+      items: jobs,
+    },
+  };
+}
+
+export async function listAdminUsers(search?: string, filterBy = "all"): Promise<{ users: AdminUserRow[] }> {
+  const sp = new URLSearchParams();
+  if (search?.trim()) sp.set("search", search.trim());
+  sp.set("limit", "200");
+  const data = await apiFetch<{ items: Array<Record<string, unknown>> }>(`${API}/admin/users?${sp.toString()}`);
+  const rows: AdminUserRow[] = (data.items || []).map((item) => {
+    const roleRaw = String(item.role || "user");
+    const quota = Number(item.storage_quota_bytes || 0);
+    const used = Number(item.storage_used_bytes ?? 0);
+    const statusRaw = String(item.status || "active");
+    const prefsRaw = (item.preferences && typeof item.preferences === "object"
+      ? item.preferences
+      : {}) as Record<string, unknown>;
+    return {
+      id: String(item.id),
+      email: String(item.email || ""),
+      full_name: String(item.full_name || "User"),
+      auth_provider: prefsRaw.oauth_provider === "google" ? "google" : "password",
+      role: roleRaw === "user" ? "user" : "admin",
+      status: statusRaw === "active" ? "active" : "suspended",
+      storage_quota_b: quota,
+      storage_used_b: used,
+      doc_count: Number(item.documents_count ?? 0),
+      active_sessions: 0,
+      created_at: String(item.created_at || new Date().toISOString()),
+    };
+  });
+  let filtered = rows;
+  if (filterBy === "users") filtered = rows.filter((u) => u.role === "user");
+  else if (filterBy === "admins") filtered = rows.filter((u) => u.role === "admin");
+  else if (filterBy === "google") filtered = rows.filter((u) => u.auth_provider === "google");
+  else if (filterBy === "suspended") filtered = rows.filter((u) => u.status === "suspended");
+  return { users: filtered };
+}
+
+export async function updateAdminUser(
+  id: string,
+  payload: { role?: "user" | "admin"; quotaMb?: number; status?: "active" | "suspended" },
+): Promise<void> {
+  const body: Record<string, unknown> = {};
+  if (payload.role !== undefined) body.role = payload.role === "admin" ? "admin" : "user";
+  if (payload.quotaMb !== undefined) body.storage_quota_bytes = Math.max(0, Math.round(payload.quotaMb * 1024 * 1024));
+  if (Object.keys(body).length > 0) {
+    await apiFetch(`${API}/admin/users/${id}`, { method: "PATCH", body: JSON.stringify(body) });
+  }
+  if (payload.status === "suspended") {
+    await apiFetch(`${API}/admin/users/${id}/suspend`, {
+      method: "POST",
+      body: JSON.stringify({ reason: "Suspended from admin console" }),
+    });
+  } else if (payload.status === "active") {
+    await apiFetch(`${API}/admin/users/${id}/activate`, { method: "POST", body: JSON.stringify({}) });
+  }
+}
+
+export async function revokeAdminUserSessions(id: string): Promise<void> {
+  await apiFetch(`${API}/admin/users/${id}/revoke-sessions`, { method: "POST" });
+}
+
+function settingsMap(items: Array<Record<string, unknown>>): Record<string, unknown> {
+  const map: Record<string, unknown> = {};
+  for (const item of items) {
+    map[String(item.key)] = item.value;
+  }
+  return map;
+}
+
+export async function getAdminSystem(): Promise<AdminSystemData> {
+  const [settingsRes, providers, logsRes] = await Promise.all([
+    apiFetch<{ items: Array<Record<string, unknown>> }>(`${API}/admin/settings`),
+    apiFetch<{ google: boolean }>(`${API}/auth/providers`).catch(() => ({ google: false })),
+    apiFetch<{ items: Array<Record<string, unknown>> }>(`${API}/admin/audit-logs?limit=6`).catch(() => ({ items: [] })),
+  ]);
+  const map = settingsMap(settingsRes.items || []);
+  const llmModel = String(map.llm_model || "");
+  const synthesizer =
+    llmModel.includes("gemini") ? `gemini:${llmModel}` :
+    llmModel && !llmModel.includes("local") ? `openai:${llmModel}` :
+    "local-extractive-rag";
+  const audit_logs: AuditLogRow[] = (logsRes.items || []).map((log) => {
+    const targetParts = [log.target_type, log.target_id].filter(Boolean).map(String);
+    return {
+      id: String(log.id),
+      actor_email: String(log.actor_email || "system"),
+      action: String(log.action || ""),
+      target: targetParts.length ? targetParts.join(" · ") : null,
+      status: "updated",
+      created_at: String(log.created_at || new Date().toISOString()),
+    };
+  });
+  return {
+    synthesizer,
+    embedding_backend: String(map.embedding_backend || map.embedding_model || "local"),
+    google_oauth_configured: Boolean(providers.google),
+    google_redirect_uri:
+      typeof window !== "undefined" ? `${window.location.origin}/auth/callback/google` : "",
+    max_upload_mb: Number(map.max_file_mb || 50),
+    max_pages_per_pdf: Number(map.max_pages || 500),
+    storage_quota_mb: Number(map.default_storage_quota_mb || 500),
+    audit_logs,
+  };
+}
+
+export async function updateAdminSystem(payload: {
+  synthesizer?: string;
+  max_upload_mb?: number;
+  max_pages_per_pdf?: number;
+  storage_quota_mb?: number;
+}): Promise<AdminSystemData> {
+  const values: Record<string, unknown> = {};
+  if (payload.max_upload_mb !== undefined) values.max_file_mb = Math.round(payload.max_upload_mb);
+  if (payload.max_pages_per_pdf !== undefined) values.max_pages = Math.round(payload.max_pages_per_pdf);
+  if (payload.storage_quota_mb !== undefined) values.default_storage_quota_mb = Math.round(payload.storage_quota_mb);
+  if (payload.synthesizer !== undefined) {
+    if (payload.synthesizer.startsWith("gemini:")) values.llm_model = payload.synthesizer.split(":")[1] || "gemini-2.0-flash";
+    else if (payload.synthesizer.startsWith("openai:")) values.llm_model = payload.synthesizer.split(":")[1] || "gpt-4o-mini";
+    else values.llm_model = "";
+  }
+  await apiFetch(`${API}/admin/settings`, {
+    method: "PATCH",
+    body: JSON.stringify({ values }),
+  });
+  return getAdminSystem();
+}
+
+export { ApiError };

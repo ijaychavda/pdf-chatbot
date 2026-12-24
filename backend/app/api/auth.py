@@ -9,7 +9,7 @@ from urllib.parse import quote
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -247,6 +247,7 @@ def login(
 ) -> dict[str, Any]:
     enforce_rate_limit(request, "auth:login", 40, 900)
     email = _normalize_email(payload.email)
+    enforce_rate_limit(request, "auth:login:account", 20, 900, suffix=f"{email}:{client_ip(request)}")
     user = db.scalar(select(User).where(User.email == email))
     if user is None or not verify_password(payload.password, user.password_hash):
         raise HTTPException(
@@ -259,7 +260,7 @@ def login(
             detail=account_status_detail(user.status),
         )
     settings = get_settings()
-    mfa = db.get(UserMfa, user.id)
+    mfa = db.get(UserMfa, user.id, with_for_update=True)
     if mfa is not None and mfa.enabled:
         if not payload.mfa_code and not payload.recovery_code:
             raise HTTPException(
@@ -328,12 +329,35 @@ def refresh(
             detail=account_status_detail(user.status),
         )
 
-    # Rotate: revoke the presented session and issue a new one.
-    session.revoked_at = now
-    session.last_used_at = now
+    # Rotate atomically: only the request that revokes the old session may issue a new one.
+    now = utcnow()
+    impersonator_id = session.impersonator_id
+    if impersonator_id:
+        actor = db.get(User, impersonator_id)
+        if actor is None or (actor.status or "active") != "active" or actor.role != "super_admin":
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=SESSION_EXPIRED_DETAIL)
+    rotated = db.execute(
+        update(UserSession)
+        .where(
+            UserSession.id == session.id,
+            UserSession.revoked_at.is_(None),
+            UserSession.expires_at > now,
+        )
+        .values(revoked_at=now, last_used_at=now)
+    )
+    if rotated.rowcount != 1:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=SESSION_EXPIRED_DETAIL,
+            headers={"WWW-Authenticate": "Cookie"},
+        )
     settings = get_settings()
     raw_new = generate_token(48)
-    expires_at = now + timedelta(days=settings.refresh_token_expire_days)
+    expires_at = session.expires_at
+    impersonation_minutes = (
+        max(1, min(15, int((expires_at - now).total_seconds() // 60) + 1)) if impersonator_id else None
+    )
     new_session = UserSession(
         user_id=user.id,
         refresh_token_hash=hash_token(raw_new),
@@ -341,12 +365,19 @@ def refresh(
         user_agent=session.user_agent,
         ip_address=client_ip(request),
         expires_at=expires_at,
+        impersonator_id=impersonator_id,
     )
     db.add(new_session)
     db.flush()
     user.last_login_at = now
     user.last_active_at = now
-    access_token = create_access_token(user.id, new_session.id, settings)
+    access_token = create_access_token(
+        user.id,
+        new_session.id,
+        settings,
+        impersonator_id=impersonator_id,
+        expires_minutes=impersonation_minutes,
+    )
     db.commit()
     db.refresh(user)
     csrf = set_auth_cookies(
@@ -458,13 +489,26 @@ def reset_password(
     )
     if reset is None or reset.used_at is not None or reset.expires_at <= now:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=_RESET_INVALID_DETAIL)
+    consumed = db.execute(
+        update(PasswordResetToken)
+        .where(
+            PasswordResetToken.id == reset.id,
+            PasswordResetToken.used_at.is_(None),
+            PasswordResetToken.expires_at > now,
+        )
+        .values(used_at=now)
+    )
+    if consumed.rowcount != 1:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=_RESET_INVALID_DETAIL)
     user = db.get(User, reset.user_id)
     if user is None:
+        db.rollback()
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=_RESET_INVALID_DETAIL)
 
     user.password_hash = hash_password(payload.password)
+    user.force_password_reset = False
     user.updated_at = now
-    reset.used_at = now
     # Sign out every existing session after a password reset.
     sessions = db.scalars(
         select(UserSession).where(
@@ -526,14 +570,28 @@ def verify_email(payload: VerifyEmailRequest, db: Session = Depends(get_db)) -> 
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="This verification link is invalid or has expired. Request a new one.",
         )
+    consumed = db.execute(
+        update(EmailVerificationToken)
+        .where(
+            EmailVerificationToken.id == row.id,
+            EmailVerificationToken.used_at.is_(None),
+        )
+        .values(used_at=now)
+    )
+    if consumed.rowcount != 1:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This verification link is invalid or has expired. Request a new one.",
+        )
     user = db.get(User, row.user_id)
     if user is None:
+        db.rollback()
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Account not found.")
     user.email_verified = True
     if user.status == "pending_verification":
         user.status = "active"
     user.updated_at = now
-    row.used_at = now
     db.commit()
     return {"message": "Your email address has been verified.", "email_verified": True}
 
@@ -743,14 +801,32 @@ def _google_exchange_code(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail="Google did not return an email address."
         )
+    if userinfo.get("email_verified") is False:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Google did not confirm this email address. Verify it with Google and try again.",
+        )
 
     user = db.scalar(select(User).where(User.email == email))
     if user is None:
+        if not bool(get_setting(db, "signup_open", settings.signup_open)) or bool(
+            get_setting(db, "invite_only", settings.invite_only)
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Sign up is currently closed. Ask an administrator for an invite.",
+            )
+        if get_setting(db, "maintenance_mode", settings.maintenance_mode):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="The service is temporarily under maintenance. Please try again shortly.",
+            )
         user = User(
             email=email,
             password_hash=None,  # OAuth-only account; use forgot-password to set one
             full_name=(f"{given_name} {family_name}".strip() or email)[:160],
             avatar_url=userinfo.get("picture"),
+            email_verified=True,
             preferences={**Preferences().model_dump(), "oauth_provider": "google"},
             storage_quota_b=settings.default_storage_quota_bytes,
         )
@@ -761,6 +837,24 @@ def _google_exchange_code(
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=account_status_detail(user.status),
+            )
+        if user.password_hash and not user.email_verified:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="An account with this email already exists. Verify your email or sign in with your password.",
+            )
+        mfa = db.get(UserMfa, user.id)
+        enforced = {
+            r.strip()
+            for r in str(get_setting(db, "enforce_mfa_roles", settings.enforce_mfa_roles) or "").split(",")
+            if r.strip()
+        }
+        if (mfa is not None and mfa.enabled) or (
+            enforced and ((user.role or "user") in enforced or "*" in enforced)
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Two-factor authentication is required for this account. Sign in with your email and password instead.",
             )
         if given_name or family_name:
             user.full_name = (f"{given_name} {family_name}".strip() or user.full_name)[:160]

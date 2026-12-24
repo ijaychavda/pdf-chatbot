@@ -7,7 +7,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
@@ -211,14 +211,21 @@ def accept_invite(
     ws = _get_workspace(db, invite.workspace_id)
     if ws.is_suspended:
         raise HTTPException(status_code=403, detail="This workspace is suspended.")
+    consumed = db.execute(
+        update(WorkspaceInvite)
+        .where(WorkspaceInvite.id == invite.id, WorkspaceInvite.accepted_at.is_(None))
+        .values(accepted_at=utcnow())
+    )
+    if consumed.rowcount != 1:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="This invite has already been accepted.")
     member = _membership(db, ws.id, user.id)
     if member is None:
         db.add(WorkspaceMember(workspace_id=ws.id, user_id=user.id, role=invite.role))
-    elif member.role != "owner":
-        member.role = invite.role
-    invite.accepted_at = utcnow()
+    # An existing member keeps their current role; an old invite must not restore a revoked role.
+    effective_role = "owner" if ws.owner_id == user.id else (member.role if member else invite.role)
     db.commit()
-    return {"workspace": _workspace_out(db, ws, "owner" if ws.owner_id == user.id else (member.role if member else invite.role))}
+    return {"workspace": _workspace_out(db, ws, effective_role)}
 
 
 @router.get("/{workspace_id}")
@@ -236,11 +243,15 @@ def get_workspace(
         .order_by(WorkspaceMember.created_at.asc())
     ).all()
     now = utcnow()
-    invites = db.scalars(
-        select(WorkspaceInvite)
-        .where(WorkspaceInvite.workspace_id == ws.id, WorkspaceInvite.accepted_at.is_(None))
-        .order_by(WorkspaceInvite.created_at.desc())
-    ).all()
+    invites: list[WorkspaceInvite] = []
+    if role == "owner":
+        invites = list(
+            db.scalars(
+                select(WorkspaceInvite)
+                .where(WorkspaceInvite.workspace_id == ws.id, WorkspaceInvite.accepted_at.is_(None))
+                .order_by(WorkspaceInvite.created_at.desc())
+            ).all()
+        )
     docs = db.scalars(
         select(Document)
         .where(Document.workspace_id == ws.id)

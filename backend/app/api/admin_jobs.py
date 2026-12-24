@@ -16,6 +16,7 @@ from app.models import Document, IngestionJob, User, utcnow
 from app.serializers import iso
 from app.services.audit import record_audit
 from app.services.ingestion import PROCESSING_STATUSES, ingestion_manager
+from app.core.sql_utils import like_pattern
 
 router = APIRouter(prefix="/admin", tags=["admin-jobs"])
 
@@ -78,12 +79,12 @@ def admin_list_jobs(
     if document_id:
         stmt = stmt.where(IngestionJob.document_id == document_id)
     if search and search.strip():
-        needle = f"%{search.strip()}%"
+        needle = like_pattern(search.strip())
         stmt = stmt.where(
             or_(
-                Document.title.ilike(needle),
-                Document.original_name.ilike(needle),
-                User.email.ilike(needle),
+                Document.title.ilike(needle, escape="\\"),
+                Document.original_name.ilike(needle, escape="\\"),
+                User.email.ilike(needle, escape="\\"),
             )
         )
     total = int(db.scalar(select(func.count()).select_from(stmt.subquery())) or 0)

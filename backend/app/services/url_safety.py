@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import ipaddress
 import socket
-from urllib.parse import urlparse
+from typing import Any
+from urllib.parse import urlparse, urlunparse
 
 _BLOCKED_HOST_SUFFIXES = (".local", ".internal", ".localhost", ".home.arpa")
 _BLOCKED_HOSTS = {"localhost", "metadata.google.internal", "metadata", "instance-data"}
@@ -11,15 +12,7 @@ _BLOCKED_HOSTS = {"localhost", "metadata.google.internal", "metadata", "instance
 def _is_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
-    return not (
-        ip.is_private
-        or ip.is_loopback
-        or ip.is_link_local
-        or ip.is_multicast
-        or ip.is_reserved
-        or ip.is_unspecified
-        or (isinstance(ip, ipaddress.IPv6Address) and ip.is_site_local)
-    )
+    return bool(ip.is_global)
 
 
 def validate_public_url(url: str, *, allow_http: bool = True) -> str:
@@ -63,3 +56,39 @@ def validate_public_url(url: str, *, allow_http: bool = True) -> str:
         if not _is_public_ip(address):
             raise ValueError("URL resolves to a private or internal address.")
     return cleaned
+
+
+def pin_public_url(url: str, *, allow_http: bool = True) -> tuple[str, dict[str, str], dict[str, Any]]:
+    """Validate a URL and return (pinned_url, headers, httpx_extensions) so the connection
+    goes to the exact public IP that was validated, preventing DNS-rebinding SSRF."""
+    cleaned = validate_public_url(url, allow_http=allow_http)
+    parsed = urlparse(cleaned)
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    try:
+        ipaddress.ip_address(host)
+        return cleaned, {}, {}
+    except ValueError:
+        pass
+    https = parsed.scheme.lower() == "https"
+    port = parsed.port or (443 if https else 80)
+    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    addresses = []
+    for info in infos:
+        try:
+            addr = ipaddress.ip_address(info[4][0])
+        except ValueError:
+            continue
+        if not _is_public_ip(addr):
+            raise ValueError("URL resolves to a private or internal address.")
+        addresses.append(addr)
+    if not addresses:
+        raise ValueError("The hostname could not be resolved.")
+    # Prefer IPv4 when both families are offered.
+    chosen = next((a for a in addresses if a.version == 4), addresses[0])
+    host_header = parsed.netloc
+    pinned_netloc = f"[{chosen}]" if chosen.version == 6 else str(chosen)
+    pinned_netloc = f"{pinned_netloc}:{port}"
+    pinned_url = urlunparse(parsed._replace(netloc=pinned_netloc))
+    headers = {"Host": host_header}
+    extensions: dict[str, Any] = {"sni_hostname": host} if https else {}
+    return pinned_url, headers, extensions

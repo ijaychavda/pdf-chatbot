@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
 from app.core.db import get_db
+from app.core.sql_utils import like_pattern
 from app.models import (
     Conversation,
     Document,
@@ -18,6 +19,7 @@ from app.models import (
     User,
 )
 from app.serializers import iso
+from app.services.access import accessible_documents_clause
 
 router = APIRouter(prefix="/search", tags=["search"])
 
@@ -44,7 +46,7 @@ def global_search(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
-    needle = f"%{q.strip()}%"
+    needle = like_pattern(q.strip())
     query_text = q.strip()
     items: list[dict[str, Any]] = []
 
@@ -53,9 +55,8 @@ def global_search(
             select(DocumentChunk, Document)
             .join(Document, Document.id == DocumentChunk.document_id)
             .where(
-                DocumentChunk.user_id == user.id,
-                Document.user_id == user.id,
-                DocumentChunk.content.ilike(needle),
+                accessible_documents_clause(user.id),
+                DocumentChunk.content.ilike(needle, escape="\\"),
             )
             .order_by(Document.updated_at.desc())
             .limit(limit)
@@ -83,7 +84,7 @@ def global_search(
             .where(
                 Message.user_id == user.id,
                 Conversation.user_id == user.id,
-                Message.content.ilike(needle),
+                Message.content.ilike(needle, escape="\\"),
             )
             .order_by(Message.created_at.desc())
             .limit(limit)
@@ -108,7 +109,10 @@ def global_search(
             select(SavedNote)
             .where(
                 SavedNote.user_id == user.id,
-                or_(SavedNote.title.ilike(needle), SavedNote.content.ilike(needle)),
+                or_(
+                    SavedNote.title.ilike(needle, escape="\\"),
+                    SavedNote.content.ilike(needle, escape="\\"),
+                ),
             )
             .order_by(SavedNote.updated_at.desc())
             .limit(limit)
@@ -133,8 +137,8 @@ def global_search(
             .where(
                 QuizAttempt.user_id == user.id,
                 or_(
-                    QuizAttempt.title.ilike(needle),
-                    cast(QuizAttempt.questions, Text).ilike(needle),
+                    QuizAttempt.title.ilike(needle, escape="\\"),
+                    cast(QuizAttempt.questions, Text).ilike(needle, escape="\\"),
                 ),
             )
             .order_by(QuizAttempt.started_at.desc())

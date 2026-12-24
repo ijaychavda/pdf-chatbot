@@ -339,6 +339,10 @@ def create_card(
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     deck = _get_deck(db, user.id, deck_id)
+    if payload.document_id:
+        doc = db.get(Document, payload.document_id)
+        if doc is None or doc.user_id != user.id:
+            raise HTTPException(status_code=404, detail="Document not found.")
     now = utcnow()
     card = Flashcard(
         deck_id=deck.id,
@@ -502,6 +506,8 @@ def export_deck(
     cards = db.scalars(
         select(Flashcard).where(Flashcard.deck_id == deck.id).order_by(Flashcard.created_at.asc())
     ).all()
+    from app.services.export import sanitize_csv_cell
+
     buffer = io.StringIO()
     writer = csv.writer(buffer)
     writer.writerow(["Front", "Back"])
@@ -509,7 +515,7 @@ def export_deck(
         back = card.back
         if card.page_number:
             back = f"{back}\n\nSource page: {card.page_number}"
-        writer.writerow([card.front, back])
+        writer.writerow([sanitize_csv_cell(card.front), sanitize_csv_cell(back)])
     safe = "".join(ch if ch.isalnum() or ch in "-_ " else "" for ch in deck.title).strip().replace(" ", "-").lower()[:48] or "flashcards"
     return Response(
         content=buffer.getvalue(),

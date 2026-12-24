@@ -4,7 +4,8 @@ from datetime import date, datetime, timezone
 from typing import Any
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import select, update as sa_update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models import Plan, UsageDaily, User, utcnow
@@ -49,26 +50,31 @@ def ensure_default_plans(db: Session) -> None:
     if len(existing) >= len(DEFAULT_PLANS):
         return
     now = utcnow()
-    for slug, spec in DEFAULT_PLANS.items():
-        if slug in existing:
-            continue
-        db.add(
-            Plan(
-                slug=slug,
-                name=spec["name"],
-                storage_quota_bytes=spec["storage_quota_bytes"],
-                max_file_mb=spec["max_file_mb"],
-                max_pages=spec["max_pages"],
-                daily_chat_limit=spec["daily_chat_limit"],
-                daily_quiz_limit=spec["daily_quiz_limit"],
-                features_json=dict(spec["features_json"]),
-                is_active=True,
-                sort_order=spec["sort_order"],
-                created_at=now,
-                updated_at=now,
-            )
-        )
-    db.flush()
+    try:
+        with db.begin_nested():
+            for slug, spec in DEFAULT_PLANS.items():
+                if slug in existing:
+                    continue
+                db.add(
+                    Plan(
+                        slug=slug,
+                        name=spec["name"],
+                        storage_quota_bytes=spec["storage_quota_bytes"],
+                        max_file_mb=spec["max_file_mb"],
+                        max_pages=spec["max_pages"],
+                        daily_chat_limit=spec["daily_chat_limit"],
+                        daily_quiz_limit=spec["daily_quiz_limit"],
+                        features_json=dict(spec["features_json"]),
+                        is_active=True,
+                        sort_order=spec["sort_order"],
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
+            db.flush()
+    except IntegrityError:
+        # Another request seeded the plans concurrently; the existing rows are sufficient.
+        db.rollback()
 
 
 def get_plan(db: Session, tier: str | None) -> dict[str, Any]:
@@ -97,7 +103,12 @@ def resolve_user_limits(db: Session, user: User) -> dict[str, Any]:
     plan = get_plan(db, getattr(user, "plan_tier", "free"))
     default_quota = settings.default_storage_quota_bytes
     user_quota = int(user.storage_quota_b or 0)
-    quota = user_quota if user_quota and user_quota != default_quota else int(plan["storage_quota_bytes"])
+    if user_quota == 0:
+        quota = 0
+    elif user_quota and user_quota != default_quota:
+        quota = user_quota
+    else:
+        quota = int(plan["storage_quota_bytes"])
     return {
         "storage_quota_bytes": quota,
         "max_file_mb": int(user.max_file_mb_override) if user.max_file_mb_override else int(plan["max_file_mb"]),
@@ -124,19 +135,25 @@ def _get_or_create_usage(db: Session, user_id: str, day: date | None = None) -> 
     day = day or today_utc()
     row = db.get(UsageDaily, (day, user_id))
     if row is None:
-        row = UsageDaily(
-            date=day,
-            user_id=user_id,
-            messages_count=0,
-            prompt_tokens=0,
-            output_tokens=0,
-            uploads_count=0,
-            ocr_pages=0,
-            quizzes_generated=0,
-            avg_latency_ms=0.0,
-        )
-        db.add(row)
-        db.flush()
+        try:
+            with db.begin_nested():
+                row = UsageDaily(
+                    date=day,
+                    user_id=user_id,
+                    messages_count=0,
+                    prompt_tokens=0,
+                    output_tokens=0,
+                    uploads_count=0,
+                    ocr_pages=0,
+                    quizzes_generated=0,
+                    avg_latency_ms=0.0,
+                )
+                db.add(row)
+                db.flush()
+        except IntegrityError:
+            row = db.get(UsageDaily, (day, user_id))
+    if row is None:
+        row = db.get(UsageDaily, (day, user_id))
     return row
 
 
@@ -152,25 +169,36 @@ def increment_usage(
     quizzes: int = 0,
     latency_ms: int | float | None = None,
 ) -> UsageDaily:
-    row = _get_or_create_usage(db, user_id)
-    old_count = int(row.messages_count or 0)
-    if messages:
-        row.messages_count = old_count + messages
-    if prompt_tokens:
-        row.prompt_tokens = int(row.prompt_tokens or 0) + prompt_tokens
-    if output_tokens:
-        row.output_tokens = int(row.output_tokens or 0) + output_tokens
-    if uploads:
-        row.uploads_count = int(row.uploads_count or 0) + uploads
-    if ocr_pages:
-        row.ocr_pages = int(row.ocr_pages or 0) + ocr_pages
-    if quizzes:
-        row.quizzes_generated = int(row.quizzes_generated or 0) + quizzes
-    if latency_ms is not None:
-        new_count = max(1, old_count + max(1, messages))
-        prev_avg = float(row.avg_latency_ms or 0.0)
-        row.avg_latency_ms = round(((prev_avg * old_count) + float(latency_ms)) / new_count, 2)
+    day = today_utc()
+    row = _get_or_create_usage(db, user_id, day)
     db.flush()
+    values: dict[str, Any] = {}
+    if messages:
+        values["messages_count"] = UsageDaily.messages_count + messages
+    if prompt_tokens:
+        values["prompt_tokens"] = UsageDaily.prompt_tokens + prompt_tokens
+    if output_tokens:
+        values["output_tokens"] = UsageDaily.output_tokens + output_tokens
+    if uploads:
+        values["uploads_count"] = UsageDaily.uploads_count + uploads
+    if ocr_pages:
+        values["ocr_pages"] = UsageDaily.ocr_pages + ocr_pages
+    if quizzes:
+        values["quizzes_generated"] = UsageDaily.quizzes_generated + quizzes
+    if latency_ms is not None:
+        m_eff = max(1, messages)
+        denom = UsageDaily.messages_count + m_eff
+        values["avg_latency_ms"] = (
+            (UsageDaily.avg_latency_ms * UsageDaily.messages_count + float(latency_ms)) / denom
+        )
+    if values:
+        db.execute(
+            sa_update(UsageDaily)
+            .where(UsageDaily.date == day, UsageDaily.user_id == user_id)
+            .values(values)
+        )
+        db.flush()
+        db.refresh(row)
     return row
 
 
@@ -198,18 +226,29 @@ def get_today_usage(db: Session, user_id: str) -> dict[str, Any]:
 
 
 def enforce_daily_limit(db: Session, user: User, kind: str) -> None:
-    """Raise 429 when the user's daily chat or quiz allowance is exhausted."""
+    """Atomically reserve one chat or quiz allowance; raise 429 when exhausted."""
     if kind not in {"chat", "quiz"}:
         return
     limits = resolve_user_limits(db, user)
-    usage = get_today_usage(db, user.id)
-    if kind == "chat" and usage["messages_count"] >= limits["daily_chat_limit"]:
+    limit = limits["daily_chat_limit"] if kind == "chat" else limits["daily_quiz_limit"]
+    day = today_utc()
+    _get_or_create_usage(db, user.id, day)
+    db.flush()
+    column = UsageDaily.messages_count if kind == "chat" else UsageDaily.quizzes_generated
+    result = db.execute(
+        sa_update(UsageDaily)
+        .where(UsageDaily.date == day, UsageDaily.user_id == user.id, column < limit)
+        .values({column.key: column + 1})
+    )
+    if result.rowcount != 1:
+        db.rollback()
+        if kind == "chat":
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"You've reached today's chat limit ({limit} messages). Try again tomorrow.",
+            )
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=f"You've reached today's chat limit ({limits['daily_chat_limit']} messages). Try again tomorrow.",
+            detail=f"You've reached today's quiz limit ({limit} quizzes). Try again tomorrow.",
         )
-    if kind == "quiz" and usage["quizzes_generated"] >= limits["daily_quiz_limit"]:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=f"You've reached today's quiz limit ({limits['daily_quiz_limit']} quizzes). Try again tomorrow.",
-        )
+    db.commit()

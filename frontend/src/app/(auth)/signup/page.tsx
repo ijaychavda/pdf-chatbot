@@ -1,206 +1,174 @@
 "use client";
 
+import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState, type FormEvent } from "react";
-import { useAuth } from "@/components/providers/auth-provider";
-import { useToast } from "@/components/providers/toast-provider";
-import {
-  AuthCard,
-  Checkbox,
-  FormError,
-  FormField,
-  OAuthButtons,
-  OrDivider,
-  PasswordInput,
-  StrengthMeter,
-} from "@/components/auth/auth-ui";
-import { BrandMark } from "@/components/ui/brand";
-import { Button } from "@/components/ui/button";
-import { isValidEmail, passwordMeetsPolicy } from "@/lib/auth";
-import { api } from "@/lib/api";
-import { errorMessage, firstName } from "@/lib/format";
-
-interface FieldErrors {
-  name?: string;
-  email?: string;
-  password?: string;
-  terms?: string;
-}
+import { motion } from "framer-motion";
+import { Eye, EyeOff, Loader2 } from "lucide-react";
+import { useAuth, useToast } from "@/components/providers";
+import { BrandMark } from "@/components/ui/primitives";
+import { apiFetch } from "@/lib/api";
+import { normalizeUser } from "@/lib/backend";
+import type { User } from "@/lib/types";
 
 export default function SignupPage() {
   const router = useRouter();
-  const { register } = useAuth();
+  const { setUser, refreshUser } = useAuth();
   const { toast } = useToast();
 
-  const [name, setName] = useState("");
+  const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [terms, setTerms] = useState(false);
-  const [errors, setErrors] = useState<FieldErrors>({});
-  const [formError, setFormError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [inviteToken, setInviteToken] = useState<string | null>(null);
-  const [closed, setClosed] = useState(false);
+  const [showPw, setShowPw] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (typeof window !== "undefined") {
-      const params = new URLSearchParams(window.location.search);
-      setInviteToken(params.get("invite"));
-    }
-    api.config
-      .public()
-      .then((cfg) => setClosed(!cfg.signup_open && !window.location.search.includes("invite=")))
-      .catch(() => {});
-  }, []);
+  const strength = useMemo(() => {
+    let score = 0;
+    if (password.length >= 8) score++;
+    if (/[A-Z]/.test(password) && /[a-z]/.test(password)) score++;
+    if (/\d/.test(password)) score++;
+    if (/[^A-Za-z0-9]/.test(password)) score++;
+    return score;
+  }, [password]);
 
-  const validate = (): FieldErrors => {
-    const next: FieldErrors = {};
-    if (name.trim().length < 2) next.name = "Enter your full name.";
-    if (!email.trim()) next.email = "Enter your email address.";
-    else if (!isValidEmail(email)) next.email = "That email address doesn't look right.";
-    if (!password) next.password = "Choose a password.";
-    else if (!passwordMeetsPolicy(password)) next.password = "Use at least 8 characters, including a letter and a number.";
-    if (!terms) next.terms = "Please accept the Terms and Privacy Policy to continue.";
-    return next;
-  };
+  const strengthLabel = ["Too short", "Weak", "Fair", "Good", "Strong"][strength];
+  const strengthColor = ["#8E8E93", "#FF3B30", "#FF9500", "#007AFF", "#34C759"][strength];
 
-  const onSubmit = async (event: FormEvent) => {
-    event.preventDefault();
-    if (busy) return;
-    const found = validate();
-    setErrors(found);
-    if (Object.keys(found).length > 0) return;
-    setBusy(true);
-    setFormError(null);
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setSubmitting(true);
     try {
-      const user = await register(name, email, password, inviteToken ? { invite_token: inviteToken } : undefined);
-      toast.success(`Welcome to PDFChat, ${firstName(user.full_name)}`, "Upload your first PDF to start chatting.");
+      const res = await apiFetch<{ user: User }>("/api/v1/auth/register", {
+        method: "POST",
+        body: JSON.stringify({ full_name: fullName, email, password, remember: true }),
+      });
+      setUser(normalizeUser(res.user as unknown as Record<string, unknown>));
+      await refreshUser();
+      toast("Account created!", "success");
       router.replace("/dashboard");
-    } catch (error) {
-      setFormError(errorMessage(error));
-      setBusy(false);
+    } catch (err) {
+      setError((err as Error).message || "Registration failed.");
+    } finally {
+      setSubmitting(false);
     }
   };
 
   return (
-    <AuthCard>
-      <div className="mb-6 text-center">
-        <div className="mx-auto mb-4 w-fit">
-          <BrandMark className="size-14" />
+    <div className="flex min-h-screen items-center justify-center auth-ambient px-4 py-10">
+      <motion.div
+        initial={{ opacity: 0, y: 18, scale: 0.98 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        transition={{ type: "spring", stiffness: 360, damping: 32 }}
+        className="w-full max-w-[420px] ios-glass-strong rounded-[28px] p-7 sm:p-8"
+      >
+        <div className="flex flex-col items-center text-center">
+          <BrandMark size={50} />
+          <h1 className="mt-4 text-[25px] font-bold tracking-tight">Create Account</h1>
+          <p className="mt-1 text-[14px] text-[var(--text-secondary)]">
+            Start chatting with your own private PDF library.
+          </p>
         </div>
-        <h1 className="text-[25px] font-bold tracking-[-0.022em] text-primary">Create your account</h1>
-        <p className="mt-1 text-[14px] text-muted">Start chatting with your PDFs in under a minute.</p>
-      </div>
 
-      <OAuthButtons disabled={busy} />
-      <OrDivider label="or sign up with email" />
+        <form onSubmit={handleSubmit} className="mt-6 space-y-3.5">
+          <div>
+            <label className="mb-1.5 block text-[12.5px] font-semibold text-[var(--text-secondary)]">
+              Full Name
+            </label>
+            <input
+              type="text"
+              required
+              minLength={2}
+              value={fullName}
+              onChange={(e) => setFullName(e.target.value)}
+              placeholder="Alex Rivera"
+              className="ios-input w-full px-3.5 py-2.5 text-[15px]"
+            />
+          </div>
 
-      {closed ? (
-        <div className="mb-4 rounded-[14px] border border-warning/25 bg-warning-soft px-3.5 py-3 text-[13px] font-medium leading-snug text-secondary">
-          Registration is currently closed on this deployment. If you received an invite link, open it to continue.
-        </div>
-      ) : null}
-      {inviteToken ? (
-        <div className="mb-4 rounded-[14px] border border-success/25 bg-success-soft px-3.5 py-2.5 text-[12.5px] font-medium text-success">
-          You&apos;re signing up with a workspace invite. Use the email address the invite was sent to.
-        </div>
-      ) : null}
+          <div>
+            <label className="mb-1.5 block text-[12.5px] font-semibold text-[var(--text-secondary)]">
+              Email
+            </label>
+            <input
+              type="email"
+              required
+              autoComplete="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="name@example.com"
+              className="ios-input w-full px-3.5 py-2.5 text-[15px]"
+            />
+          </div>
 
-      <form onSubmit={onSubmit} className="space-y-4" noValidate>
-        <FormError message={formError} />
-        <FormField label="Full name" htmlFor="signup-name" error={errors.name}>
-          <input
-            id="signup-name"
-            name="name"
-            type="text"
-            autoComplete="name"
-            placeholder="Alex Morgan"
-            className="input-base"
-            value={name}
-            onChange={(event) => {
-              setName(event.target.value);
-              if (errors.name) setErrors((prev) => ({ ...prev, name: undefined }));
-              if (formError) setFormError(null);
-            }}
-            maxLength={100}
-            aria-invalid={errors.name ? "true" : undefined}
-            disabled={busy}
-          />
-        </FormField>
+          <div>
+            <label className="mb-1.5 block text-[12.5px] font-semibold text-[var(--text-secondary)]">
+              Password
+            </label>
+            <div className="relative">
+              <input
+                type={showPw ? "text" : "password"}
+                required
+                minLength={8}
+                autoComplete="new-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="At least 8 characters"
+                className="ios-input w-full px-3.5 py-2.5 pr-11 text-[15px]"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPw((v) => !v)}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-[var(--text-tertiary)]"
+                aria-label="Toggle password"
+              >
+                {showPw ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
+            {password.length > 0 && (
+              <div className="mt-2">
+                <div className="flex gap-1">
+                  {[1, 2, 3, 4].map((step) => (
+                    <div
+                      key={step}
+                      className="h-1 flex-1 rounded-full transition-colors"
+                      style={{
+                        backgroundColor: strength >= step ? strengthColor : "var(--separator)",
+                      }}
+                    />
+                  ))}
+                </div>
+                <p className="mt-1 text-[11.5px] font-medium" style={{ color: strengthColor }}>
+                  {strengthLabel}
+                </p>
+              </div>
+            )}
+          </div>
 
-        <FormField label="Email" htmlFor="signup-email" error={errors.email}>
-          <input
-            id="signup-email"
-            name="email"
-            type="email"
-            inputMode="email"
-            autoComplete="email"
-            placeholder="you@example.com"
-            className="input-base"
-            value={email}
-            onChange={(event) => {
-              setEmail(event.target.value);
-              if (errors.email) setErrors((prev) => ({ ...prev, email: undefined }));
-              if (formError) setFormError(null);
-            }}
-            aria-invalid={errors.email ? "true" : undefined}
-            disabled={busy}
-          />
-        </FormField>
+          {error && (
+            <div className="rounded-xl bg-[var(--danger-soft)] px-3.5 py-2.5 text-[13px] font-medium text-[var(--danger)]">
+              {error}
+            </div>
+          )}
 
-        <FormField
-          label="Password"
-          htmlFor="signup-password"
-          error={errors.password}
-          hint={!errors.password ? <StrengthMeter password={password} /> : undefined}
-        >
-          <PasswordInput
-            id="signup-password"
-            value={password}
-            onChange={(value) => {
-              setPassword(value);
-              if (errors.password) setErrors((prev) => ({ ...prev, password: undefined }));
-              if (formError) setFormError(null);
-            }}
-            placeholder="At least 8 characters"
-            autoComplete="new-password"
-            invalid={Boolean(errors.password)}
-            disabled={busy}
-          />
-        </FormField>
-
-        <div>
-          <Checkbox
-            id="signup-terms"
-            checked={terms}
-            onChange={(value) => {
-              setTerms(value);
-              if (errors.terms) setErrors((prev) => ({ ...prev, terms: undefined }));
-            }}
-            disabled={busy}
+          <button
+            type="submit"
+            disabled={submitting}
+            className="ios-btn-primary mt-2 flex w-full items-center justify-center gap-2 px-4 py-3 text-[15px] shadow-[0_6px_18px_rgba(0,122,255,0.28)]"
           >
-            I agree to the <span className="font-semibold text-primary">Terms of Service</span> and{" "}
-            <span className="font-semibold text-primary">Privacy Policy</span>, and to keep a copy of any PDFs I upload.
-          </Checkbox>
-          {errors.terms ? (
-            <p className="mt-1.5 text-[12.5px] font-medium text-danger" role="alert">
-              {errors.terms}
-            </p>
-          ) : null}
-        </div>
+            {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
+            Create Account
+          </button>
+        </form>
 
-        <Button type="submit" size="lg" fullWidth loading={busy} className="mt-1">
-          {busy ? "Creating account…" : "Create account"}
-        </Button>
-      </form>
-
-      <p className="mt-6 text-center text-[13.5px] text-muted">
-        Already have an account?{" "}
-        <Link href="/login" className="font-semibold text-accent hover:underline">
-          Sign in
-        </Link>
-      </p>
-    </AuthCard>
+        <p className="mt-6 text-center text-[13.5px] text-[var(--text-secondary)]">
+          Already have an account?{" "}
+          <Link href="/login" className="font-semibold text-[var(--accent)] hover:underline">
+            Sign In
+          </Link>
+        </p>
+      </motion.div>
+    </div>
   );
 }

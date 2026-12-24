@@ -354,21 +354,21 @@ def test_share_links_password_expiry_revoke_and_view_count(client):
     need_pw = anon.get(f"/api/v1/share/{token}")
     assert need_pw.status_code == 401
     assert need_pw.json()["detail"] == "password_required"
-    wrong = anon.get(f"/api/v1/share/{token}", params={"password": "nope"})
+    wrong = anon.post(f"/api/v1/share/{token}", json={"password": "nope"})
     assert wrong.status_code == 401
-    ok = anon.get(f"/api/v1/share/{token}", params={"password": "secret1"})
+    ok = anon.post(f"/api/v1/share/{token}", json={"password": "secret1"})
     assert ok.status_code == 200, ok.text
     body = ok.json()
     assert body["resource"]["title"] == "Shared Helios Answer"
     assert body["view_count"] == 1
     assert body["resource"].get("user_id") is None
 
-    again = anon.get(f"/api/v1/share/{token}", params={"password": "secret1"})
+    again = anon.post(f"/api/v1/share/{token}", json={"password": "secret1"})
     assert again.json()["view_count"] == 2
 
     revoked = user.delete(f"/api/v1/shares/{share['id']}", headers=headers(user))
     assert revoked.status_code == 200
-    gone = anon.get(f"/api/v1/share/{token}", params={"password": "secret1"})
+    gone = anon.post(f"/api/v1/share/{token}", json={"password": "secret1"})
     assert gone.status_code == 410
 
     # Expired link is rejected.

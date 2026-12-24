@@ -23,7 +23,7 @@ from app.schemas import (
     QuizStats,
     QuizSubmitRequest,
 )
-from app.services.limits import enforce_daily_limit, increment_usage
+from app.services.limits import enforce_daily_limit
 from app.services.llm import get_llm
 from app.serializers import iso
 from app.services.quiz_generator import (
@@ -274,7 +274,6 @@ def generate_quiz_endpoint(
         deadline_at=(started + timedelta(minutes=max(1, len(questions)))) if payload.include_timer else None,
     )
     db.add(attempt)
-    increment_usage(db, user.id, quizzes=1)
     db.commit()
     db.refresh(attempt)
     return _attempt_out(attempt, config=payload)
@@ -365,8 +364,6 @@ def save_quiz_progress(
             else:
                 merged[qid] = value
     attempt.answers = merged
-    if payload.deadline_at is not None:
-        attempt.deadline_at = payload.deadline_at
     db.commit()
     db.refresh(attempt)
     return _attempt_out(attempt)
@@ -440,7 +437,6 @@ def generate_weak_areas_quiz(
         started_at=started,
     )
     db.add(attempt)
-    increment_usage(db, user.id, quizzes=1)
     db.commit()
     db.refresh(attempt)
     return _attempt_out(attempt, config=config)
@@ -456,10 +452,11 @@ def quiz_study_analytics(
         db.scalars(
             select(QuizAttempt)
             .where(QuizAttempt.user_id == user.id, QuizAttempt.status == "completed")
-            .order_by(QuizAttempt.completed_at.asc(), QuizAttempt.started_at.asc())
+            .order_by(QuizAttempt.completed_at.desc(), QuizAttempt.started_at.desc())
             .limit(100)
         ).all()
     )
+    attempts.reverse()
     trendline: list[dict[str, Any]] = []
     topic_stats: dict[str, dict[str, int]] = {}
     for attempt in attempts:
@@ -553,6 +550,11 @@ def submit_quiz(
             answers[qid] = value
 
     now = utcnow()
+    if attempt.deadline_at is not None and now > attempt.deadline_at + timedelta(seconds=30):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="The timer for this quiz has expired. Start a new quiz to try again.",
+        )
     elapsed = max(0, int((now - attempt.started_at).total_seconds())) if attempt.started_at else 0
     result = build_result(attempt.id, questions, answers, elapsed)
 

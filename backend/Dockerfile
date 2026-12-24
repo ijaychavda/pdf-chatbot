@@ -16,7 +16,8 @@ RUN pip install -r requirements.txt
 
 COPY . .
 
-ENV API_HOST=0.0.0.0 \
+ENV ENVIRONMENT=production \
+    API_HOST=0.0.0.0 \
     API_PORT=8000 \
     DATA_DIR=/srv/app/data \
     DATABASE_URL=sqlite:////srv/app/data/pdfchat.db

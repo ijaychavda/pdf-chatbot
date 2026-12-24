@@ -31,10 +31,8 @@ def send_email(to: str, subject: str, body: str, *, html: str | None = None) -> 
     try:
         with smtplib.SMTP(settings.smtp_host, int(settings.smtp_port or 587), timeout=15) as server:
             if settings.smtp_tls:
-                try:
-                    server.starttls()
-                except Exception:
-                    pass
+                # Fail closed: never fall back to sending credentials in plaintext.
+                server.starttls()
             if settings.smtp_user:
                 server.login(settings.smtp_user, settings.smtp_password)
             server.send_message(message)

@@ -10,10 +10,10 @@ from sqlalchemy import delete, select
 from app.core.config import get_settings
 from app.core.db import session_scope
 from app.core.storage import get_storage
-from app.models import Document, DocumentChunk, IngestionJob, utcnow
+from app.models import Document, DocumentChunk, IngestionJob, User, utcnow
 from app.services.document_insights import build_insights
 from app.services.embeddings import get_embedder
-from app.services.limits import increment_usage
+from app.services.limits import increment_usage, resolve_user_limits
 from app.services.parsers import parse_file
 from app.services.pdf_parser import (
     PdfError,
@@ -34,18 +34,36 @@ class JobCanceled(Exception):
 
 
 def _notify_document_event(user_id: str, event: str, payload: dict) -> None:
-    try:
-        from app.core.db import SessionLocal
-        from app.services.webhooks import dispatch_event
-
-        db = SessionLocal()
+    def deliver() -> None:
         try:
-            dispatch_event(db, user_id=user_id, event=event, payload=payload)
-            db.commit()
-        finally:
-            db.close()
-    except Exception:
-        logger.debug("Document event dispatch skipped", exc_info=True)
+            from app.core.db import SessionLocal
+            from app.services.webhooks import dispatch_event
+
+            db = SessionLocal()
+            try:
+                dispatch_event(db, user_id=user_id, event=event, payload=payload)
+                db.commit()
+            finally:
+                db.close()
+        except Exception:
+            logger.debug("Document event dispatch skipped", exc_info=True)
+
+    threading.Thread(target=deliver, name="pdfchat-webhook", daemon=True).start()
+
+
+def _is_stale_job(db, job: IngestionJob) -> bool:
+    """True when a newer queued/running/succeeded job exists for the same document."""
+    newer = db.scalar(
+        select(IngestionJob.id)
+        .where(
+            IngestionJob.document_id == job.document_id,
+            IngestionJob.id != job.id,
+            IngestionJob.created_at >= job.created_at,
+            IngestionJob.status.in_(("queued", "running", "succeeded")),
+        )
+        .limit(1)
+    )
+    return newer is not None
 
 
 def _embedding_text(title: str, section: str | None, page: int, content: str) -> str:
@@ -171,6 +189,16 @@ class IngestionManager:
 
     def recover_pending(self) -> int:
         """Re-enqueue documents that were mid-flight when the process stopped."""
+        settings = get_settings()
+        if settings.redis_url:
+            client = self._redis_client()
+            if client is not None:
+                try:
+                    # Only one replica performs startup recovery.
+                    if not client.set("pdfchat:ingestion:recovery-lock", "1", nx=True, ex=120):
+                        return 0
+                except Exception:
+                    pass
         count = 0
         with session_scope() as db:
             docs = db.scalars(
@@ -199,6 +227,13 @@ class IngestionManager:
             db.refresh(job)
             if job.status == "canceled":
                 return
+            if _is_stale_job(db, job):
+                job.status = "canceled"
+                job.stage = "canceled"
+                job.finished_at = utcnow()
+                job.error_log = "Superseded by a newer indexing job"
+                db.commit()
+                return
             job.status = "running"
             job.stage = "parsing"
             job.attempts += 1
@@ -215,8 +250,13 @@ class IngestionManager:
             storage_key = doc.storage_key
             try:
                 data = get_storage().read(storage_key)
+                last_progress = {"at": 0.0}
 
                 def progress(stage: str, pct: int) -> None:
+                    now = time.monotonic()
+                    if now - last_progress["at"] < 0.4:
+                        return
+                    last_progress["at"] = now
                     labels = {
                         "parsing": "Extracting text, headings & tables",
                         "ocr": "Running OCR on scanned pages",
@@ -232,8 +272,14 @@ class IngestionManager:
                     doc.stage_message = labels.get(stage, stage.title())
                     db.commit()
 
+                owner = db.get(User, user_id)
+                user_limits = resolve_user_limits(db, owner) if owner is not None else {}
                 parsed = parse_file(
-                    data, filename=doc.original_name, password=password, progress_callback=progress
+                    data,
+                    filename=doc.original_name,
+                    password=password,
+                    progress_callback=progress,
+                    max_pages=user_limits.get("max_pages"),
                 )
                 if password:
                     doc.requires_password = False
@@ -277,6 +323,16 @@ class IngestionManager:
                     db.commit()
 
                 # Replace chunks only after parsing + embedding succeeded.
+                db.refresh(job)
+                if job.status == "canceled":
+                    raise JobCanceled()
+                if _is_stale_job(db, job):
+                    job.status = "canceled"
+                    job.stage = "canceled"
+                    job.finished_at = utcnow()
+                    job.error_log = "Superseded by a newer indexing job"
+                    db.commit()
+                    return
                 db.execute(delete(DocumentChunk).where(DocumentChunk.document_id == document_id))
                 db.flush()
                 for chunk, vector in zip(chunks, vectors):
@@ -294,9 +350,6 @@ class IngestionManager:
                             embedding_model=embedder.model_id,
                         )
                     )
-                db.refresh(job)
-                if job.status == "canceled":
-                    raise JobCanceled()
                 now = utcnow()
                 doc.chunk_count = len(chunks)
                 doc.embedding_model = embedder.model_id
@@ -320,10 +373,11 @@ class IngestionManager:
                 )
             except JobCanceled:
                 now = utcnow()
-                doc.status = "failed"
-                doc.stage_message = "Canceled"
-                doc.error_message = "Indexing was canceled by an administrator."
-                doc.updated_at = now
+                if not _is_stale_job(db, job):
+                    doc.status = "failed"
+                    doc.stage_message = "Canceled"
+                    doc.error_message = "Indexing was canceled by an administrator."
+                    doc.updated_at = now
                 job.status = "canceled"
                 job.stage = "canceled"
                 job.finished_at = now
@@ -350,11 +404,13 @@ class IngestionManager:
     @staticmethod
     def _fail(db, doc: Document, job: IngestionJob, message: str, *, requires_password: bool) -> None:
         now = utcnow()
-        doc.status = "failed"
-        doc.stage_message = "Password required" if requires_password else "Indexing failed"
-        doc.error_message = message
-        doc.requires_password = requires_password
-        doc.updated_at = now
+        stale = _is_stale_job(db, job)
+        if not stale:
+            doc.status = "failed"
+            doc.stage_message = "Password required" if requires_password else "Indexing failed"
+            doc.error_message = message
+            doc.requires_password = requires_password
+            doc.updated_at = now
         job.status = "failed"
         job.stage = "failed"
         job.finished_at = now
@@ -362,10 +418,17 @@ class IngestionManager:
         if job.progress_pct is not None and job.progress_pct < 10:
             job.progress_pct = 0
         db.commit()
+        if stale:
+            return
         try:
             from app.services.email import send_ingestion_failure_email
 
-            send_ingestion_failure_email(user_email=None, document_title=doc.title, error=message)
+            owner = db.get(User, doc.user_id)
+            send_ingestion_failure_email(
+                user_email=owner.email if owner is not None else None,
+                document_title=doc.title,
+                error=message,
+            )
         except Exception:
             logger.debug("Failure email skipped", exc_info=True)
         _notify_document_event(

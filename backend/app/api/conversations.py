@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.api.deps import enforce_rate_limit, get_current_user
 from app.core.db import SessionLocal, get_db
+from app.core.sql_utils import like_pattern
 from app.core.sse import SSE_HEADERS, sse_line
 from app.models import (
     Collection,
@@ -36,6 +37,7 @@ from app.serializers import (
     document_out,
     message_out,
 )
+from app.services.access import accessible_documents_clause
 from app.services.export import export_conversation
 from app.services.rag import get_scope_documents, stream_rag_response
 from app.services.text import truncate
@@ -77,7 +79,9 @@ def _validate_document_ids(db: Session, user_id: str, document_ids: list[str]) -
     if not unique:
         return []
     owned = set(
-        db.scalars(select(Document.id).where(Document.user_id == user_id, Document.id.in_(unique))).all()
+        db.scalars(
+            select(Document.id).where(accessible_documents_clause(user_id), Document.id.in_(unique))
+        ).all()
     )
     missing = [doc_id for doc_id in unique if doc_id not in owned]
     if missing:
@@ -234,27 +238,32 @@ def list_conversations(
         stmt = stmt.where(Conversation.is_pinned.is_(pinned))
 
     if search and search.strip():
-        like = f"%{search.strip()}%"
+        like = like_pattern(search.strip())
         msg_match = select(Message.conversation_id).where(
-            Message.user_id == user.id, Message.content.ilike(like)
+            Message.user_id == user.id, Message.content.ilike(like, escape="\\")
         )
         doc_match = (
             select(ConversationDocument.conversation_id)
             .join(Document, Document.id == ConversationDocument.document_id)
             .where(
                 Document.user_id == user.id,
-                or_(Document.title.ilike(like), Document.original_name.ilike(like)),
+                or_(
+                    Document.title.ilike(like, escape="\\"),
+                    Document.original_name.ilike(like, escape="\\"),
+                ),
             )
         )
         stmt = stmt.where(
             or_(
-                Conversation.title.ilike(like),
+                Conversation.title.ilike(like, escape="\\"),
                 Conversation.id.in_(msg_match),
                 Conversation.id.in_(doc_match),
             )
         )
 
-    if collection_id and collection_id not in {"all", "none"}:
+    if collection_id == "none":
+        stmt = stmt.where(Conversation.collection_id.is_(None))
+    elif collection_id and collection_id != "all":
         linked_in_collection = (
             select(ConversationDocument.conversation_id)
             .join(Document, Document.id == ConversationDocument.document_id)

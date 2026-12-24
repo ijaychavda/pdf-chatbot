@@ -30,7 +30,12 @@ def public_config(db: Session = Depends(get_db)) -> dict[str, Any]:
     settings = get_settings()
     effective = get_effective_settings(db)
     flags = db.scalars(select(FeatureFlag).where(FeatureFlag.enabled.is_(True))).all()
-    flag_map = {flag.key: True for flag in flags if not (flag.allowed_roles or [])}
+    flag_map = {
+        flag.key: True
+        for flag in flags
+        if not (flag.allowed_roles or [])
+        and int(flag.rollout_pct if flag.rollout_pct is not None else 100) >= 100
+    }
     invite_only = bool(effective.get("invite_only", getattr(settings, "invite_only", False)))
     signup_open = bool(effective.get("signup_open", getattr(settings, "signup_open", True))) and not invite_only
     return {

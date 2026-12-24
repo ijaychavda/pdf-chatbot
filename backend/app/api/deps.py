@@ -18,15 +18,16 @@ SESSION_EXPIRED_DETAIL = "Your session has expired. Please sign in again."
 
 
 def client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        first = forwarded.split(",")[0].strip()
-        if first:
-            return first
-    real_ip = request.headers.get("x-real-ip")
-    if real_ip:
-        return real_ip.strip()
-    return request.client.host if request.client else "unknown"
+    candidate = ""
+    if get_settings().trust_proxy_headers:
+        forwarded = request.headers.get("x-forwarded-for")
+        if forwarded:
+            candidate = forwarded.split(",")[0].strip()
+        if not candidate:
+            candidate = request.headers.get("x-real-ip", "").strip()
+    if not candidate:
+        candidate = request.client.host if request.client else "unknown"
+    return candidate[:64] or "unknown"
 
 
 def device_label(user_agent: str | None) -> str:
@@ -98,6 +99,29 @@ def account_status_detail(status_value: str | None) -> str:
     return "Your account is not active. Contact support for help."
 
 
+def _password_reset_gate(request: Request, user: User) -> None:
+    if not user.force_password_reset:
+        return
+    prefix = get_settings().api_prefix
+    path = request.url.path
+    allowed = (
+        path
+        in {
+            f"{prefix}/me/change-password",
+            f"{prefix}/auth/logout",
+            f"{prefix}/auth/refresh",
+            f"{prefix}/me/sessions",
+            f"{prefix}/config/public",
+        }
+        or (request.method.upper() == "GET" and path in {f"{prefix}/me", f"{prefix}/auth/providers"})
+    )
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your administrator requires you to set a new password before continuing.",
+        )
+
+
 def _maintenance_blocked(db: Session, user: User) -> bool:
     from app.services.runtime_config import get_setting
 
@@ -107,8 +131,47 @@ def _maintenance_blocked(db: Session, user: User) -> bool:
     return bool(get_setting(db, "maintenance_mode", settings.maintenance_mode))
 
 
+_SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+_API_SCOPE_DOMAINS: dict[str, tuple[str, ...]] = {
+    "documents": ("/documents", "/collections", "/search", "/compare", "/saved"),
+    "chat": ("/conversations",),
+    "quiz": ("/quiz", "/flashcards"),
+}
+
+
+def _check_api_key_scopes(request: Request, scopes: list[str]) -> None:
+    allowed = {str(scope).strip().lower() for scope in scopes or [] if str(scope).strip()}
+    path = request.url.path
+    prefix = get_settings().api_prefix
+    if path.startswith(prefix):
+        path = path[len(prefix):] or "/"
+    if (
+        path.startswith(("/mfa", "/auth", "/admin", "/developer"))
+        or (path.startswith("/me") and request.method.upper() not in _SAFE_METHODS)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This action requires a signed-in browser session, not an API key.",
+        )
+    domain = next(
+        (scope for scope, prefixes in _API_SCOPE_DOMAINS.items() if any(path.startswith(p) for p in prefixes)),
+        None,
+    )
+    if request.method.upper() in _SAFE_METHODS:
+        ok = "read" in allowed or "write" in allowed or (domain in allowed)
+    else:
+        ok = "write" in allowed or (domain in allowed)
+    if not ok:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This API key does not have permission for this request.",
+        )
+
+
 def _api_key_user(request: Request) -> User:
     from app.models import ApiKey
+
+    # Account-security and key-management routes stay cookie-session only.
 
     header = request.headers.get("authorization", "")
     if not header.lower().startswith("bearer "):
@@ -147,11 +210,15 @@ def _api_key_user(request: Request) -> User:
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="The service is temporarily under maintenance. Please try again shortly.",
             )
-        key.last_used_at = now
-        user.last_active_at = now
-        db.commit()
+        scopes = list(key.scopes or [])
+        _check_api_key_scopes(request, scopes)
+        if key.last_used_at is None or (now - key.last_used_at).total_seconds() >= 60:
+            key.last_used_at = now
+            user.last_active_at = now
+            db.commit()
+        _password_reset_gate(request, user)
         request.state.api_key_id = key.id
-        request.state.api_key_scopes = list(key.scopes or [])
+        request.state.api_key_scopes = scopes
         request.state.user_id = user.id
         request.state.impersonator_id = None
         db.expunge(user)
@@ -222,9 +289,15 @@ def get_current_user(request: Request) -> User:
         if user.last_active_at is None or (now - user.last_active_at).total_seconds() >= 60:
             user.last_active_at = now
             db.commit()
+        _password_reset_gate(request, user)
         request.state.session_id = session.id
         request.state.user_id = user.id
-        request.state.impersonator_id = payload.get("impersonator_id")
+        claimed_impersonator = payload.get("impersonator_id")
+        request.state.impersonator_id = (
+            claimed_impersonator
+            if claimed_impersonator and session.impersonator_id == claimed_impersonator
+            else None
+        )
         # Detach so attribute access keeps working after the session closes.
         db.expunge(user)
         return user
@@ -285,17 +358,20 @@ def enforce_last_super_admin(
     )
     if not losing_super:
         return
-    others = int(
-        db.scalar(
-            select(func.count(User.id)).where(
+    # Lock the active super-admin rows so two concurrent demotions can't both pass the check.
+    others = [
+        row
+        for row in db.scalars(
+            select(User.id)
+            .where(
                 User.role == "super_admin",
                 User.status == "active",
                 User.id != target.id,
             )
-        )
-        or 0
-    )
-    if others == 0:
+            .with_for_update()
+        ).all()
+    ]
+    if not others:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="At least one active super admin must remain.",

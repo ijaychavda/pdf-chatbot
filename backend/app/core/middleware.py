@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import secrets
+import time
 from urllib.parse import unquote
 
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -51,9 +53,14 @@ class SecurityMiddleware:
         for raw_key, raw_value in scope.get("headers", []):
             headers[raw_key.decode("latin-1").lower()] = raw_value.decode("latin-1")
 
-        if method in UNSAFE_METHODS and path.startswith("/api/v1/"):
-            exempt = path in EXEMPT_EXACT or path.startswith(EXEMPT_PREFIXES)
-            if not exempt:
+        if method in UNSAFE_METHODS:
+            from app.core.config import get_settings
+
+            prefix = get_settings().api_prefix
+            exempt_exact = {path_item.replace("/api/v1", prefix) for path_item in EXEMPT_EXACT}
+            exempt_prefixes = tuple(path_item.replace("/api/v1", prefix) for path_item in EXEMPT_PREFIXES)
+            exempt = path in exempt_exact or path.startswith(exempt_prefixes)
+            if path.startswith(prefix + "/") and not exempt:
                 cookies = parse_cookie_header(headers.get("cookie", ""))
                 if cookies.get(ACCESS_COOKIE) or cookies.get(REFRESH_COOKIE):
                     cookie_token = cookies.get(CSRF_COOKIE, "")
@@ -96,3 +103,39 @@ class SecurityMiddleware:
             await send(message)
 
         await self.app(scope, receive, send_with_headers)
+
+
+class RuntimeConfigMiddleware:
+    """Refresh DB-backed runtime settings periodically so every API process sees admin changes."""
+
+    def __init__(self, app: ASGIApp, interval: float = 5.0) -> None:
+        self.app = app
+        self.interval = interval
+        self._next_check = 0.0
+        self._lock = asyncio.Lock()
+
+    @staticmethod
+    def _refresh() -> None:
+        from app.core.config import get_settings
+        from app.core.db import SessionLocal
+        from app.services.runtime_config import apply_runtime_overrides
+
+        if get_settings().environment.lower() == "test":
+            return
+        db = SessionLocal()
+        try:
+            apply_runtime_overrides(db)
+        except Exception:
+            pass
+        finally:
+            db.close()
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http":
+            now = time.monotonic()
+            if now >= self._next_check:
+                async with self._lock:
+                    if now >= self._next_check:
+                        self._next_check = now + self.interval
+                        await asyncio.to_thread(self._refresh)
+        await self.app(scope, receive, send)

@@ -9,6 +9,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 API_DIR = Path(__file__).resolve().parents[2]
 ROOT_DIR = API_DIR.parent  # repository root (backend/ and frontend/ live here)
 
+DEFAULT_SECRET_KEY = "dev-only-change-me-in-production-7f3b4c1e9a2d"
+
 
 class Settings(BaseSettings):
     """Runtime configuration loaded from environment variables / .env files."""
@@ -51,11 +53,12 @@ class Settings(BaseSettings):
     smtp_tls: bool = True
 
     # Auth / sessions
-    secret_key: str = "dev-only-change-me-in-production-7f3b4c1e9a2d"
+    secret_key: str = DEFAULT_SECRET_KEY
     access_token_expire_minutes: int = 30
     refresh_token_expire_days: int = 30
     cookie_secure: bool = False
     rate_limit_enabled: bool = True
+    trust_proxy_headers: bool = False
 
     # Database / storage
     database_url: str = f"sqlite:///{(API_DIR / 'data' / 'pdfchat.db').as_posix()}"
@@ -173,4 +176,12 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings() -> Settings:
-    return Settings()
+    settings = Settings()
+    if settings.is_production:
+        if settings.secret_key == DEFAULT_SECRET_KEY or len(settings.secret_key.strip()) < 32:
+            raise RuntimeError(
+                "SECRET_KEY must be set to a strong value (32+ characters) when ENVIRONMENT=production."
+            )
+        if not settings.cookie_secure:
+            raise RuntimeError("COOKIE_SECURE must be true when ENVIRONMENT=production.")
+    return settings

@@ -59,15 +59,9 @@ def sanitize_snapshot(snapshot: Any) -> Any:
 def _request_ip(request: Request | None) -> str | None:
     if request is None:
         return None
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        first = forwarded.split(",")[0].strip()
-        if first:
-            return first
-    real_ip = request.headers.get("x-real-ip")
-    if real_ip:
-        return real_ip.strip()
-    return request.client.host if request.client else None
+    from app.api.deps import client_ip
+
+    return client_ip(request)
 
 
 def record_audit(
