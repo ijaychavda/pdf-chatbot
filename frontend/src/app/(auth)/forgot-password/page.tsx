@@ -1,173 +1,143 @@
 "use client";
 
+import React, { useState } from "react";
 import Link from "next/link";
-import { useEffect, useState, type FormEvent } from "react";
-import { ArrowLeft, KeyRound, MailCheck, Send } from "lucide-react";
-import { api } from "@/lib/api";
-import { isValidEmail } from "@/lib/auth";
-import { errorMessage } from "@/lib/format";
-import { AuthCard, FormError, FormField } from "@/components/auth/auth-ui";
-import { Button } from "@/components/ui/button";
-
-interface SentState {
-  email: string;
-  message: string;
-  resetToken?: string;
-}
+import { motion } from "framer-motion";
+import { ArrowLeft, CheckCircle2, Loader2 } from "lucide-react";
+import { BrandMark } from "@/components/ui/primitives";
+import { apiFetch } from "@/lib/api";
 
 export default function ForgotPasswordPage() {
   const [email, setEmail] = useState("");
+  const [token, setToken] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [step, setStep] = useState<"request" | "reset" | "done">("request");
+  const [loading, setLoading] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [formError, setFormError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [sent, setSent] = useState<SentState | null>(null);
-  const [cooldown, setCooldown] = useState(0);
 
-  useEffect(() => {
-    if (cooldown <= 0) return;
-    const timer = window.setInterval(() => setCooldown((value) => Math.max(0, value - 1)), 1000);
-    return () => window.clearInterval(timer);
-  }, [cooldown]);
-
-  const send = async (targetEmail: string) => {
-    setBusy(true);
-    setFormError(null);
-    try {
-      const res = await api.auth.forgotPassword(targetEmail);
-      setSent({ email: targetEmail, message: res.message, resetToken: res.reset_token });
-      setCooldown(60);
-    } catch (err) {
-      setFormError(errorMessage(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const onSubmit = async (event: FormEvent) => {
-    event.preventDefault();
-    if (busy) return;
-    const trimmed = email.trim();
-    if (!trimmed) {
-      setError("Enter your email address.");
-      return;
-    }
-    if (!isValidEmail(trimmed)) {
-      setError("That email address doesn't look right.");
-      return;
-    }
+  const handleRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoading(true);
     setError(null);
-    await send(trimmed);
+    try {
+      const res = await apiFetch<{ message: string; reset_token?: string }>(
+        "/api/v1/auth/forgot-password",
+        { method: "POST", body: JSON.stringify({ email }) },
+      );
+      setMessage(res.message);
+      if (res.reset_token) {
+        setToken(res.reset_token);
+        setStep("reset");
+      } else {
+        setStep("reset");
+      }
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setLoading(false);
+    }
   };
 
-  if (sent) {
-    return (
-      <AuthCard>
-        <div className="text-center">
-          <div className="mx-auto mb-4 grid size-14 place-items-center rounded-[18px] bg-accent-soft text-accent">
-            <MailCheck className="size-7" strokeWidth={1.9} />
-          </div>
-          <h1 className="text-[24px] font-bold tracking-[-0.02em] text-primary">Check your inbox</h1>
-          <p className="mx-auto mt-2 max-w-[320px] text-[14px] leading-relaxed text-muted">
-            If an account exists for <span className="font-semibold text-primary">{sent.email}</span>, we&apos;ve sent a
-            link to reset your password. The link expires in 30 minutes.
-          </p>
-        </div>
-
-        {sent.resetToken ? (
-          <div className="mt-5 rounded-[16px] border border-accent/20 bg-accent-soft/60 p-3.5 dark:border-accent/30">
-            <p className="text-[12.5px] font-semibold text-primary">Development mode — no email was sent</p>
-            <p className="mt-0.5 text-[12.5px] leading-relaxed text-muted">
-              Email delivery isn&apos;t configured in this environment. Use the button below to open your one-time reset
-              link directly.
-            </p>
-            <Link
-              href={`/reset-password?token=${encodeURIComponent(sent.resetToken)}`}
-              className="press mt-3 inline-flex h-10 w-full items-center justify-center gap-2 rounded-[12px] bg-accent px-4 text-[13.5px] font-semibold text-on-accent hover:bg-accent-hover"
-            >
-              <KeyRound className="size-4" />
-              Open reset link
-            </Link>
-          </div>
-        ) : null}
-
-        <div className="mt-6 space-y-2.5">
-          <Button
-            variant="secondary"
-            size="lg"
-            fullWidth
-            loading={busy}
-            disabled={cooldown > 0}
-            leftIcon={<Send className="size-4" />}
-            onClick={() => void send(sent.email)}
-          >
-            {cooldown > 0 ? `Resend email in ${cooldown}s` : "Resend email"}
-          </Button>
-          <button
-            type="button"
-            onClick={() => {
-              setSent(null);
-              setCooldown(0);
-              setFormError(null);
-            }}
-            className="press w-full rounded-[12px] py-2 text-[13.5px] font-semibold text-accent hover:underline"
-          >
-            Use a different email
-          </button>
-        </div>
-
-        <p className="mt-4 text-center text-[13.5px] text-muted">
-          <Link href="/login" className="inline-flex items-center gap-1.5 font-semibold text-accent hover:underline">
-            <ArrowLeft className="size-3.5" />
-            Back to sign in
-          </Link>
-        </p>
-      </AuthCard>
-    );
-  }
+  const handleReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoading(true);
+    setError(null);
+    try {
+      await apiFetch("/api/v1/auth/reset-password", {
+        method: "POST",
+        body: JSON.stringify({ token, password: newPassword }),
+      });
+      setStep("done");
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   return (
-    <AuthCard>
-      <div className="mb-6 text-center">
-        <div className="mx-auto mb-4 grid size-14 place-items-center rounded-[18px] bg-accent-soft text-accent">
-          <KeyRound className="size-7" strokeWidth={1.9} />
-        </div>
-        <h1 className="text-[24px] font-bold tracking-[-0.02em] text-primary">Forgot your password?</h1>
-        <p className="mx-auto mt-2 max-w-[310px] text-[14px] leading-relaxed text-muted">
-          Enter the email linked to your workspace and we&apos;ll send you a secure reset link.
-        </p>
-      </div>
-
-      <form onSubmit={onSubmit} className="space-y-4" noValidate>
-        <FormError message={formError} />
-        <FormField label="Email" htmlFor="forgot-email" error={error}>
-          <input
-            id="forgot-email"
-            type="email"
-            inputMode="email"
-            autoComplete="email"
-            placeholder="you@example.com"
-            className="input-base"
-            value={email}
-            onChange={(event) => {
-              setEmail(event.target.value);
-              if (error) setError(null);
-              if (formError) setFormError(null);
-            }}
-            aria-invalid={error ? "true" : undefined}
-            disabled={busy}
-          />
-        </FormField>
-        <Button type="submit" size="lg" fullWidth loading={busy}>
-          {busy ? "Sending link…" : "Send reset link"}
-        </Button>
-      </form>
-
-      <p className="mt-6 text-center text-[13.5px] text-muted">
-        Remembered it?{" "}
-        <Link href="/login" className="font-semibold text-accent hover:underline">
-          Back to sign in
+    <div className="flex min-h-screen items-center justify-center auth-ambient px-4 py-10">
+      <motion.div
+        initial={{ opacity: 0, y: 18 }}
+        animate={{ opacity: 1, y: 0 }}
+        className="w-full max-w-[420px] ios-glass-strong rounded-[28px] p-7 sm:p-8"
+      >
+        <Link href="/login" className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[var(--accent)] hover:underline">
+          <ArrowLeft className="h-3.5 w-3.5" />
+          Back to Sign In
         </Link>
-      </p>
-    </AuthCard>
+
+        <div className="mt-4 flex flex-col items-center text-center">
+          <BrandMark size={46} />
+          <h1 className="mt-3 text-[23px] font-bold tracking-tight">Reset Password</h1>
+        </div>
+
+        {step === "request" && (
+          <form onSubmit={handleRequest} className="mt-6 space-y-4">
+            <p className="text-center text-[13.5px] text-[var(--text-secondary)]">
+              Enter your email to generate a secure password reset token.
+            </p>
+            <input
+              type="email"
+              required
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="name@example.com"
+              className="ios-input w-full px-3.5 py-2.5 text-[15px]"
+            />
+            {error && <p className="text-[13px] text-[var(--danger)]">{error}</p>}
+            <button type="submit" disabled={loading} className="ios-btn-primary flex w-full items-center justify-center gap-2 py-3 text-[15px]">
+              {loading && <Loader2 className="h-4 w-4 animate-spin" />}
+              Continue
+            </button>
+          </form>
+        )}
+
+        {step === "reset" && (
+          <form onSubmit={handleReset} className="mt-6 space-y-3.5">
+            {message && (
+              <div className="rounded-xl bg-[var(--accent-soft)] px-3.5 py-2.5 text-[12.5px] text-[var(--accent)]">
+                {message}
+              </div>
+            )}
+            <input
+              type="text"
+              required
+              value={token}
+              onChange={(e) => setToken(e.target.value)}
+              placeholder="Reset token"
+              className="ios-input w-full px-3.5 py-2.5 text-[13.5px] font-mono"
+            />
+            <input
+              type="password"
+              required
+              minLength={8}
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              placeholder="New password (8+ characters)"
+              className="ios-input w-full px-3.5 py-2.5 text-[15px]"
+            />
+            {error && <p className="text-[13px] text-[var(--danger)]">{error}</p>}
+            <button type="submit" disabled={loading} className="ios-btn-primary flex w-full items-center justify-center gap-2 py-3 text-[15px]">
+              {loading && <Loader2 className="h-4 w-4 animate-spin" />}
+              Update Password
+            </button>
+          </form>
+        )}
+
+        {step === "done" && (
+          <div className="mt-6 text-center space-y-4">
+            <CheckCircle2 className="mx-auto h-12 w-12 text-[var(--success)]" />
+            <p className="text-[14px] text-[var(--text-secondary)]">
+              Your password has been updated. Sign in with your new password.
+            </p>
+            <Link href="/login" className="ios-btn-primary block w-full py-3 text-[15px]">
+              Go to Sign In
+            </Link>
+          </div>
+        )}
+      </motion.div>
+    </div>
   );
 }

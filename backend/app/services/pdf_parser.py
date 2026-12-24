@@ -279,11 +279,13 @@ def parse_pdf(
     *,
     password: str | None = None,
     progress_callback: Callable[[str, int], None] | None = None,
+    max_pages: int | None = None,
 ) -> ParsedDocument:
     """Extract layout-aware text and tables, falling back to OCR for scanned pages."""
     import pymupdf as fitz
 
     settings = get_settings()
+    page_limit = int(max_pages) if max_pages is not None else int(settings.max_pages)
     try:
         doc = fitz.open(stream=data, filetype="pdf")
     except Exception as exc:
@@ -297,9 +299,9 @@ def parse_pdf(
                 raise PdfInvalidPassword()
         if doc.page_count == 0:
             raise PdfParseError("This PDF has no pages.")
-        if doc.page_count > settings.max_pages:
+        if doc.page_count > page_limit:
             raise PdfLimitExceeded(
-                f"This PDF has {doc.page_count} pages, above the {settings.max_pages}-page limit."
+                f"This PDF has {doc.page_count} pages, above the {page_limit}-page limit."
             )
 
         body_size = _compute_body_size(doc)
@@ -345,7 +347,8 @@ def parse_pdf(
 
         ocr_pages = 0
         skipped: list[int] = []
-        ocr_available = _tesseract_available() or settings.ocr_provider_enabled
+        tesseract_ok = _tesseract_available()
+        ocr_available = tesseract_ok or settings.ocr_provider_enabled
         if ocr_candidates:
             if not ocr_available:
                 if significant_ocr_need:
@@ -356,6 +359,9 @@ def parse_pdf(
                 skipped = [p.page_number for p in ocr_candidates]
             else:
                 for candidate in ocr_candidates:
+                    if not tesseract_ok and ocr_pages >= 30:
+                        skipped.append(candidate.page_number)
+                        continue
                     if progress_callback:
                         progress_callback("ocr", 48)
                     ocr_text = _ocr_page(doc[candidate.page_number - 1])

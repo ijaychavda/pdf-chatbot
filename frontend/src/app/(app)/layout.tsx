@@ -1,42 +1,31 @@
 "use client";
 
-import { usePathname, useRouter } from "next/navigation";
-import { useEffect, type ReactNode } from "react";
-import { useAuth } from "@/components/providers/auth-provider";
-import { AppShell } from "@/components/layout/app-shell";
-import { BrandMark } from "@/components/ui/brand";
+import React, { useEffect } from "react";
+import { useRouter } from "next/navigation";
+import { useAuth } from "@/components/providers";
+import { AppShell } from "@/components/layout/AppShell";
+import { BrandMark } from "@/components/ui/primitives";
 
-function WorkspaceLoader() {
-  return (
-    <div className="grid min-h-dvh place-items-center bg-canvas">
-      <div className="flex flex-col items-center gap-4">
-        <div className="animate-pulse">
-          <BrandMark className="size-14" />
-        </div>
-        <p className="text-[13px] font-medium text-faint">Preparing your workspace…</p>
-      </div>
-    </div>
-  );
-}
-
-export default function AppLayout({ children }: { children: ReactNode }) {
+export default function AppLayout({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
   const router = useRouter();
-  const pathname = usePathname();
 
   useEffect(() => {
-    if (loading || user) return;
-    const target = pathname && pathname !== "/" ? `/login?next=${encodeURIComponent(pathname)}` : "/login";
-    router.replace(target);
-  }, [loading, user, router, pathname]);
+    if (!loading && !user) {
+      router.replace("/login");
+    }
+  }, [user, loading, router]);
 
-  if (loading || !user) return <WorkspaceLoader />;
+  if (loading || !user) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[var(--bg-canvas)]">
+        <div className="flex flex-col items-center gap-3">
+          <BrandMark size={46} />
+          <p className="text-[13.5px] font-medium text-[var(--text-secondary)]">Loading workspace...</p>
+        </div>
+      </div>
+    );
+  }
 
-  return (
-    <AppShell>
-      <main id="main-content" className="flex min-h-0 flex-1 flex-col">
-        {children}
-      </main>
-    </AppShell>
-  );
+  return <AppShell>{children}</AppShell>;
 }

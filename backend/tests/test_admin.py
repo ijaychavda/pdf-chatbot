@@ -113,6 +113,15 @@ def test_cli_create_admin_and_promote_user(client, monkeypatch):
         )
         == 1
     )
+    # The final active super admin cannot be demoted.
+    assert cli_module.main(["promote-user", "--email", email, "--role", "moderator"]) == 1
+    second_email = unique_email("cli-admin-2")
+    assert (
+        cli_module.main(
+            ["create-admin", "--email", second_email, "--name", "CLI Second", "--role", "super_admin"]
+        )
+        == 0
+    )
     assert cli_module.main(["promote-user", "--email", email, "--role", "moderator"]) == 0
     with SessionLocal() as db:
         assert db.query(User).filter(User.email == email).one().role == "moderator"

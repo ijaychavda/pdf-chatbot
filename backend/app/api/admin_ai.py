@@ -148,11 +148,15 @@ def update_admin_settings(
     db: Session = Depends(get_db),
     actor: User = Depends(require_admin),
 ) -> dict[str, Any]:
+    from app.services.runtime_config import mask_secret
+
     before = get_effective_settings(db)
     changed: dict[str, Any] = {}
     for key, raw_value in payload.values.items():
+        if key not in DEFAULT_KEYS:
+            raise HTTPException(status_code=422, detail=f"Unknown setting: {key}.")
         if key in SECRET_KEYS and isinstance(raw_value, str):
-            if raw_value == "" or "..." in raw_value or "••" in raw_value:
+            if raw_value == "" or raw_value == mask_secret(before.get(key)) or set(raw_value) <= {"•"}:
                 continue
         try:
             value = _coerce_setting(key, raw_value)

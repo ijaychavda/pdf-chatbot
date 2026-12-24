@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, Field
@@ -13,6 +13,7 @@ from app.api.deps import get_current_user
 from app.core.db import get_db
 from app.models import Document, DocumentChunk, User, utcnow
 from app.serializers import iso
+from app.services.export import sanitize_csv_cell
 from app.services.retrieval import RetrievedChunk, best_snippet, retrieve
 from app.services.runtime_config import is_feature_enabled
 from app.services.text import truncate
@@ -30,7 +31,7 @@ DEFAULT_CRITERIA = [
 
 class CompareRequest(BaseModel):
     document_ids: list[str] = Field(min_length=2, max_length=5)
-    criteria: list[str] | None = Field(default=None, max_length=8)
+    criteria: list[Annotated[str, Field(min_length=1, max_length=200)]] | None = Field(default=None, max_length=8)
 
 
 class CompareExportRequest(CompareRequest):
@@ -105,15 +106,19 @@ def build_comparison(db: Session, user: User, payload: CompareRequest) -> dict[s
         cells: list[dict[str, Any]] = []
         criterion_lower = criterion.lower()
         terms = [t for t in criterion_lower.replace("&", " ").split() if len(t) > 3]
+        result = retrieve(
+            db,
+            user_id=user.id,
+            query=criterion,
+            document_ids=ids,
+            top_n=max(6, len(docs) * 2),
+        )
+        chunks_for_criterion: dict[str, list[RetrievedChunk]] = {doc.id: [] for doc in docs}
+        for matched in result.chunks:
+            chunks_for_criterion.setdefault(matched.document_id, []).append(matched)
         for doc in docs:
-            result = retrieve(
-                db,
-                user_id=user.id,
-                query=criterion,
-                document_ids=[doc.id],
-                top_n=1,
-            )
-            chunk = result.chunks[0] if result.chunks else None
+            doc_chunks = chunks_for_criterion.get(doc.id) or []
+            chunk = doc_chunks[0] if doc_chunks else None
             found = bool(
                 chunk and (result.sufficient_evidence or chunk.coverage > 0 or chunk.keyword_score > 0)
             )
@@ -220,15 +225,15 @@ def _matrix_csv(matrix: dict[str, Any]) -> str:
     docs = matrix["documents"]
     buffer = io.StringIO()
     writer = csv.writer(buffer)
-    writer.writerow(["Criterion", *[f"{doc['title']} (page)" for doc in docs]])
+    writer.writerow(["Criterion", *[sanitize_csv_cell(f"{doc['title']} (page)") for doc in docs]])
     for row in matrix["rows"]:
         values = []
         for cell in row["cells"]:
             if cell["found"] and cell.get("citation"):
-                values.append(f"{cell['text']} [p.{cell['citation'].get('page_number')}]")
+                values.append(sanitize_csv_cell(f"{cell['text']} [p.{cell['citation'].get('page_number')}]"))
             else:
-                values.append(cell["text"])
-        writer.writerow([row["criterion"], *values])
+                values.append(sanitize_csv_cell(cell["text"]))
+        writer.writerow([sanitize_csv_cell(row["criterion"]), *values])
     return buffer.getvalue()
 
 

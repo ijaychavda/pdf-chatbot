@@ -137,6 +137,7 @@ class UserSession(Base):
     user_agent: Mapped[str | None] = mapped_column(Text, nullable=True)
     ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    impersonator_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_used_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
@@ -690,3 +691,50 @@ class WebhookDelivery(Base):
     attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     success: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+
+class QABank(Base):
+    __tablename__ = "qa_banks"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    title: Mapped[str] = mapped_column(String(300), nullable=False)
+    document_ids: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    scope_label: Mapped[str] = mapped_column(String(300), default="", nullable=False)
+    style: Mapped[str] = mapped_column(String(32), default="detailed", nullable=False)
+    total_pages: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    total_items: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    is_pinned: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+    items: Mapped[list["QAItem"]] = relationship(
+        back_populates="bank", cascade="all, delete-orphan", passive_deletes=True, order_by="QAItem.item_order"
+    )
+
+
+class QAItem(Base):
+    __tablename__ = "qa_items"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    bank_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("qa_banks.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    document_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("documents.id", ondelete="SET NULL"), nullable=True
+    )
+    document_name: Mapped[str] = mapped_column(String(300), default="", nullable=False)
+    page_number: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    section_title: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    question: Mapped[str] = mapped_column(Text, nullable=False)
+    answer: Mapped[str] = mapped_column(Text, nullable=False)
+    quote: Mapped[str | None] = mapped_column(Text, nullable=True)
+    bookmarked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    item_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+    bank: Mapped["QABank"] = relationship(back_populates="items")

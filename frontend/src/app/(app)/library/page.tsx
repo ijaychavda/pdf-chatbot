@@ -1,171 +1,414 @@
 "use client";
 
-import { Suspense, useCallback, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { FolderPlus, Link2 } from "lucide-react";
-import { useUpload } from "@/components/providers/upload-provider";
-import { DocumentsExplorer } from "@/components/documents/documents-explorer";
-import { CollectionDialog } from "@/components/collections/collection-dialog";
-import { HeaderActions } from "@/components/layout/header-actions";
-import { Button } from "@/components/ui/button";
-import { InlineError, Skeleton } from "@/components/ui/feedback";
-import { Sheet } from "@/components/ui/sheet";
-import { api } from "@/lib/api";
-import { errorMessage } from "@/lib/format";
-import { useToast } from "@/components/providers/toast-provider";
+import { AnimatePresence, motion } from "framer-motion";
+import {
+  Check,
+  FileText,
+  FolderPlus,
+  Grid2x2,
+  List,
+  Search,
+  Upload,
+} from "lucide-react";
+import { useToast } from "@/components/providers";
+import { MultiPdfDropzone } from "@/components/pdf/MultiPdfDropzone";
+import { EmptyState, ModalSheet, StatusBadge } from "@/components/ui/primitives";
+import {
+  createCollection,
+  createConversation,
+  deleteDocuments,
+  generateQABank,
+  generateQuiz,
+  listCollections,
+  listDocuments,
+} from "@/lib/backend";
+import type { Collection, PdfDocument } from "@/lib/types";
+import { cn, formatBytes } from "@/lib/utils";
 
-function LibraryPageInner() {
+const FOLDER_COLORS = ["#007AFF", "#5856D6", "#34C759", "#FF9500", "#FF3B30", "#00C7BE"];
+
+function LibraryInner() {
   const router = useRouter();
-  const searchParams = useSearchParams();
-  const initialDocId = searchParams.get("doc");
-  const [collectionDialogOpen, setCollectionDialogOpen] = useState(false);
-  const [urlOpen, setUrlOpen] = useState(false);
-  const [urlValue, setUrlValue] = useState("");
-  const [urlBusy, setUrlBusy] = useState(false);
-  const [urlError, setUrlError] = useState<string | null>(null);
-  const { bumpDataVersion } = useUpload();
+  const params = useSearchParams();
   const { toast } = useToast();
 
-  const importUrl = async () => {
-    if (!urlValue.trim()) {
-      setUrlError("Paste a public document URL.");
-      return;
-    }
-    setUrlBusy(true);
-    setUrlError(null);
+  const [docs, setDocs] = useState<PdfDocument[]>([]);
+  const [collections, setCollections] = useState<Collection[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busyAction, setBusyAction] = useState(false);
+
+  const [query, setQuery] = useState("");
+  const [collFilter, setCollFilter] = useState(params.get("collection") || "all");
+  const [sort, setSort] = useState("newest");
+  const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
+
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [uploadOpen, setUploadOpen] = useState(params.get("upload") === "1");
+  const [newCollOpen, setNewCollOpen] = useState(params.get("newCollection") === "1");
+  const [newCollName, setNewCollName] = useState("");
+  const [newCollColor, setNewCollColor] = useState("#007AFF");
+
+  const loadAll = useCallback(async () => {
     try {
-      await api.documents.importUrl(urlValue.trim());
-      toast.success("Import started", "The document is downloading and indexing.");
-      setUrlValue("");
-      setUrlOpen(false);
-      bumpDataVersion();
+      const [dRes, cRes] = await Promise.all([
+        listDocuments({
+          search: query.trim(),
+          collection_id: collFilter !== "all" ? collFilter : null,
+          sort,
+        }),
+        listCollections(),
+      ]);
+      setDocs(dRes.documents);
+      setCollections(cRes.collections);
     } catch (err) {
-      setUrlError(errorMessage(err));
+      toast((err as Error).message || "Failed to load library", "error");
     } finally {
-      setUrlBusy(false);
+      setLoading(false);
+    }
+  }, [query, collFilter, sort, toast]);
+
+  useEffect(() => {
+    const t = setTimeout(loadAll, 120);
+    return () => clearTimeout(t);
+  }, [loadAll]);
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const handleStartChat = async (ids: string[], compare = false) => {
+    try {
+      const res = await createConversation({
+        title: compare ? `Compare ${ids.length} PDFs` : undefined,
+        scope_mode: "selected",
+        document_ids: ids,
+      });
+      router.push(`/chat/${res.conversation.id}${compare ? "?prompt=compare" : ""}`);
+    } catch (err) {
+      toast((err as Error).message, "error");
     }
   };
 
-  const handlePreviewClose = useCallback(() => {
-    if (searchParams.get("doc")) {
-      const next = new URLSearchParams(searchParams.toString());
-      next.delete("doc");
-      const qs = next.toString();
-      router.replace(qs ? `/library?${qs}` : "/library", { scroll: false });
+  const handleExtractAllQA = async (ids: string[]) => {
+    setBusyAction(true);
+    try {
+      const res = await generateQABank(ids, "detailed", 36);
+      toast(`Generated ${res.bank.total_items} Q&As!`, "success");
+      router.push(`/qa?bank=${res.bank.id}`);
+    } catch (err) {
+      toast((err as Error).message, "error");
+    } finally {
+      setBusyAction(false);
     }
-  }, [router, searchParams]);
+  };
+
+  const handleCreateQuiz = async (ids: string[]) => {
+    setBusyAction(true);
+    try {
+      const res = await generateQuiz({
+        document_ids: ids,
+        count: 10,
+        difficulty: "mixed",
+        quiz_type: "mcq",
+      });
+      toast("Quiz ready!", "success");
+      router.push(`/quiz?quizId=${res.quiz.id}`);
+    } catch (err) {
+      toast((err as Error).message, "error");
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleBatchDelete = async () => {
+    if (!confirm(`Delete ${selectedIds.length} selected PDF(s)?`)) return;
+    try {
+      await deleteDocuments(selectedIds);
+      toast(`Deleted ${selectedIds.length} PDF(s)`, "info");
+      setSelectedIds([]);
+      loadAll();
+    } catch (err) {
+      toast((err as Error).message, "error");
+    }
+  };
+
+  const handleCreateCollection = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newCollName.trim()) return;
+    try {
+      await createCollection({ name: newCollName.trim(), color: newCollColor });
+      toast("Collection created", "success");
+      setNewCollName("");
+      setNewCollOpen(false);
+      loadAll();
+    } catch (err) {
+      toast((err as Error).message, "error");
+    }
+  };
+
+  const readyCount = docs.filter((d) => d.status === "ready").length;
 
   return (
-    <div className="page-container pt-5 sm:pt-7">
-      <header className="flex items-end justify-between gap-4">
-        <div className="min-w-0">
-          <p className="mb-1 text-[12px] font-semibold uppercase tracking-[0.08em] text-faint">Workspace</p>
-          <h1 className="text-large-title text-primary">Library</h1>
-          <p className="mt-1.5 max-w-[520px] text-[13.5px] leading-relaxed text-muted sm:text-[14px]">
-            Every PDF you&apos;ve added, with live indexing status. Select documents to chat with them together, compare
-            them, or organize them into collections.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <Button
-            variant="outline"
-            size="md"
-            leftIcon={<Link2 className="size-4" />}
-            onClick={() => {
-              setUrlError(null);
-              setUrlOpen(true);
-            }}
-          >
-            Import URL
-          </Button>
-          <Button
-            variant="tinted"
-            size="md"
-            className="hidden sm:inline-flex"
-            leftIcon={<FolderPlus className="size-4" />}
-            onClick={() => setCollectionDialogOpen(true)}
-          >
-            New collection
-          </Button>
-          <HeaderActions className="hidden lg:flex" />
-        </div>
-      </header>
-
-      <div className="mt-6">
-        <DocumentsExplorer
-          initialDocId={initialDocId}
-          onPreviewClose={handlePreviewClose}
-          onChanged={bumpDataVersion}
-        />
+    <div className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-7 lg:px-8 space-y-5">
+      <div>
+        <h1 className="text-[32px] sm:text-[36px] font-bold tracking-[-0.03em] leading-tight">
+          Multi-PDF Library &amp; Upload
+        </h1>
+        <p className="mt-0.5 text-[14px] text-[var(--text-secondary)]">
+          Select PDFs to Chat, Compare, Extract All Q&amp;As, or generate an interactive Quiz.
+        </p>
       </div>
 
-      <CollectionDialog
-        open={collectionDialogOpen}
-        onClose={() => setCollectionDialogOpen(false)}
-        onSaved={(collection) => {
-          bumpDataVersion();
-          router.push(`/collections/${collection.id}`);
-        }}
-      />
+      {/* Top Toolbar (exact Canva Deck 1 Slide 4 pill bar!) */}
+      <div className="ios-card flex flex-wrap items-center gap-2.5 p-3">
+        <div className="flex flex-1 flex-wrap items-center gap-1.5 min-w-[200px]">
+          <button
+            onClick={() => setCollFilter("all")}
+            className={cn(
+              "rounded-full px-3.5 py-1.5 text-[12.5px] font-semibold transition",
+              collFilter === "all" ? "bg-[var(--accent)] text-white" : "bg-[var(--bg-secondary)] text-[var(--text-secondary)]",
+            )}
+          >
+            All
+          </button>
+          {collections.map((c) => (
+            <button
+              key={c.id}
+              onClick={() => setCollFilter(c.id)}
+              className={cn(
+                "rounded-full px-3.5 py-1.5 text-[12.5px] font-semibold transition",
+                collFilter === c.id ? "bg-[var(--accent)] text-white" : "bg-[var(--bg-secondary)] text-[var(--text-secondary)]",
+              )}
+            >
+              {c.name}
+            </button>
+          ))}
+          <button
+            onClick={() => setNewCollOpen(true)}
+            className="rounded-full bg-[var(--bg-secondary)] p-1.5 text-[var(--text-secondary)] hover:text-[var(--accent)]"
+            title="New collection"
+          >
+            <FolderPlus className="h-4 w-4" />
+          </button>
+        </div>
 
-      <Sheet
-        open={urlOpen}
-        onClose={() => !urlBusy && setUrlOpen(false)}
-        title="Import from URL"
-        description="Paste a public link to a PDF, DOCX, PPTX, XLSX, TXT, MD, or CSV file. Private and local network addresses are blocked."
-        size="md"
-        footer={
-          <>
-            <Button variant="secondary" onClick={() => setUrlOpen(false)} disabled={urlBusy}>
-              Cancel
-            </Button>
-            <Button loading={urlBusy} onClick={() => void importUrl()} leftIcon={<Link2 className="size-4" />}>
-              Import document
-            </Button>
-          </>
-        }
-      >
-        <div className="space-y-3">
-          {urlError ? <InlineError message={urlError} /> : null}
-          <div>
-            <label htmlFor="import-url" className="mb-1.5 block text-[13px] font-medium text-muted">
-              Document URL
-            </label>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-tertiary)]" />
             <input
-              id="import-url"
-              type="url"
-              className="input-base w-full"
-              placeholder="https://example.com/report.pdf"
-              value={urlValue}
-              onChange={(event) => setUrlValue(event.target.value)}
-              autoFocus
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search PDFs"
+              className="ios-input rounded-full py-1.5 pl-8 pr-3 text-[13px] w-40 sm:w-48"
             />
           </div>
+          <select
+            value={sort}
+            onChange={(e) => setSort(e.target.value)}
+            className="rounded-full bg-[var(--bg-secondary)] px-3 py-1.5 text-[12.5px] font-semibold outline-none"
+          >
+            <option value="newest">Recent</option>
+            <option value="name">Name</option>
+            <option value="pages">Pages</option>
+          </select>
+          <div className="flex rounded-full bg-[var(--bg-secondary)] p-0.5">
+            <button onClick={() => setViewMode("grid")} className={cn("rounded-full p-1.5", viewMode === "grid" && "bg-[var(--bg-surface)] shadow-sm text-[var(--accent)]")}>
+              <Grid2x2 className="h-3.5 w-3.5" />
+            </button>
+            <button onClick={() => setViewMode("list")} className={cn("rounded-full p-1.5", viewMode === "list" && "bg-[var(--bg-surface)] shadow-sm text-[var(--accent)]")}>
+              <List className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <button
+            onClick={() => setUploadOpen(true)}
+            className="ios-btn-primary inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-[13px]"
+          >
+            <Upload className="h-3.5 w-3.5" />
+            + Upload PDFs
+          </button>
         </div>
-      </Sheet>
-    </div>
-  );
-}
-
-function LibraryFallback() {
-  return (
-    <div className="page-container pt-5 sm:pt-7">
-      <Skeleton className="h-9 w-44" />
-      <Skeleton className="mt-3 h-4 w-[420px] max-w-full" />
-      <Skeleton className="mt-6 h-[70px] w-full rounded-[20px]" />
-      <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4">
-        {Array.from({ length: 8 }).map((_, index) => (
-          <Skeleton key={index} className="aspect-[4/5] rounded-[18px]" />
-        ))}
       </div>
+
+      {/* Indexing Pipeline Status Strip (Canva Deck 1 Slide 4) */}
+      <div className="ios-card px-5 py-3.5 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
+          <div className="flex flex-wrap items-center gap-4">
+            <span className="font-bold">Pipeline</span>
+            <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
+              <span className="h-2 w-2 rounded-full bg-[var(--success)]" /> Uploading
+            </span>
+            <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
+              <span className="h-2 w-2 rounded-full bg-[var(--success)]" /> Parsing
+            </span>
+            <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
+              <span className="h-2 w-2 rounded-full bg-[var(--accent)]" /> Indexing
+            </span>
+            <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
+              <span className="h-2 w-2 rounded-full bg-[var(--success)]" /> Ready
+            </span>
+          </div>
+          <span className="tabular-nums font-medium text-[var(--text-tertiary)]">
+            {readyCount} of {docs.length} ready
+          </span>
+        </div>
+        <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-secondary)]">
+          <div
+            className="h-full rounded-full bg-[var(--accent)] transition-all"
+            style={{ width: `${docs.length ? Math.round((readyCount / docs.length) * 100) : 0}%` }}
+          />
+        </div>
+      </div>
+
+      {/* 3×2 PDF Cards Grid (matches Canva Deck 1 Slide 4!) */}
+      {loading ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {[1, 2, 3].map((i) => <div key={i} className="ios-card h-36 animate-pulse" />)}
+        </div>
+      ) : docs.length === 0 ? (
+        <EmptyState
+          icon={<FileText className="h-6 w-6" />}
+          title="No PDFs yet"
+          description="Click + Upload PDFs to add study notes, contracts, or research papers."
+          action={
+            <button onClick={() => setUploadOpen(true)} className="ios-btn-primary rounded-full px-5 py-2.5 text-[14px]">
+              Upload PDFs
+            </button>
+          }
+        />
+      ) : viewMode === "grid" ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {docs.map((doc) => {
+            const selected = selectedIds.includes(doc.id);
+            return (
+              <div
+                key={doc.id}
+                onClick={() => toggleSelect(doc.id)}
+                className={cn(
+                  "ios-card relative flex cursor-pointer items-start gap-3.5 p-4 transition-all",
+                  selected && "ring-2 ring-[var(--accent)] border-[var(--accent)]",
+                )}
+              >
+                <div className="flex h-16 w-12 shrink-0 flex-col items-center justify-center rounded-xl bg-[var(--bg-secondary)] border border-[var(--separator)]">
+                  <div className="space-y-1.5 w-7">
+                    <div className="h-0.5 w-full rounded bg-[var(--text-tertiary)]/55" />
+                    <div className="h-0.5 w-4/5 rounded bg-[var(--text-tertiary)]/40" />
+                    <div className="h-0.5 w-full rounded bg-[var(--text-tertiary)]/40" />
+                    <div className="h-0.5 w-2/3 rounded bg-[var(--text-tertiary)]/30" />
+                  </div>
+                </div>
+
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="truncate text-[14.5px] font-semibold leading-tight">{doc.title}</p>
+                    <div
+                      className={cn(
+                        "flex h-5 w-5 shrink-0 items-center justify-center rounded-[6px] border transition",
+                        selected ? "bg-[var(--accent)] border-[var(--accent)] text-white" : "border-[var(--separator)] bg-[var(--bg-secondary)]",
+                      )}
+                    >
+                      {selected && <Check className="h-3.5 w-3.5 stroke-[3]" />}
+                    </div>
+                  </div>
+                  <p className="text-[12px] text-[var(--text-tertiary)] tabular-nums">
+                    {doc.page_count} pages · {doc.collection_name || "General"}
+                  </p>
+                  <StatusBadge status={doc.status} isScanned={doc.is_scanned} />
+                  <p className="text-[11px] text-[var(--text-tertiary)] tabular-nums">
+                    Indexed · {doc.chunk_count || 0} chunks · {formatBytes(doc.size_bytes)}
+                  </p>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="ios-card overflow-hidden divide-y divide-[var(--separator)]">
+          {docs.map((doc) => {
+            const selected = selectedIds.includes(doc.id);
+            return (
+              <div
+                key={doc.id}
+                onClick={() => toggleSelect(doc.id)}
+                className="flex cursor-pointer items-center gap-3 px-4 py-3 hover:bg-[var(--bg-secondary)]/55"
+              >
+                <div className={cn("flex h-5 w-5 shrink-0 items-center justify-center rounded-[6px] border", selected ? "bg-[var(--accent)] border-[var(--accent)] text-white" : "border-[var(--separator)]")}>
+                  {selected && <Check className="h-3.5 w-3.5 stroke-[3]" />}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[14px] font-semibold">{doc.title}</p>
+                  <p className="text-[12px] text-[var(--text-tertiary)] tabular-nums">{doc.page_count} pages · {formatBytes(doc.size_bytes)}</p>
+                </div>
+                <StatusBadge status={doc.status} isScanned={doc.is_scanned} />
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Floating Frosted Action Sheet (EXACT Canva Deck 1 Slide 4: Chat | Compare | All Q&A | Quiz | Delete) */}
+      <AnimatePresence>
+        {selectedIds.length > 0 && (
+          <motion.div
+            initial={{ opacity: 0, y: 34, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 24, scale: 0.96 }}
+            transition={{ type: "spring", stiffness: 400, damping: 32 }}
+            className="fixed bottom-20 lg:bottom-6 left-1/2 z-40 flex -translate-x-1/2 flex-wrap items-center justify-center gap-2 ios-glass-strong rounded-[22px] px-5 py-3 max-w-[95vw]"
+          >
+            <div className="pr-3">
+              <p className="text-[13.5px] font-bold tabular-nums">{selectedIds.length} selected</p>
+              <button onClick={() => setSelectedIds([])} className="text-[11px] text-[var(--text-tertiary)] hover:underline">
+                Clear selection
+              </button>
+            </div>
+            <button disabled={busyAction} onClick={() => handleStartChat(selectedIds, false)} className="ios-btn-primary rounded-full px-4 py-1.5 text-[12.5px]">
+              Chat
+            </button>
+            <button
+              disabled={busyAction || selectedIds.length < 2}
+              onClick={() => handleStartChat(selectedIds, true)}
+              className="rounded-full bg-[var(--indigo)] px-4 py-1.5 text-[12.5px] font-semibold text-white disabled:opacity-40"
+            >
+              Compare
+            </button>
+            <button disabled={busyAction} onClick={() => handleExtractAllQA(selectedIds)} className="rounded-full bg-[var(--bg-secondary)] px-4 py-1.5 text-[12.5px] font-semibold border border-[var(--separator)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]">
+              All Q&amp;A
+            </button>
+            <button disabled={busyAction} onClick={() => handleCreateQuiz(selectedIds)} className="rounded-full bg-[var(--bg-secondary)] px-4 py-1.5 text-[12.5px] font-semibold border border-[var(--separator)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]">
+              Quiz
+            </button>
+            <button disabled={busyAction} onClick={handleBatchDelete} className="rounded-full bg-[var(--danger-soft)] px-4 py-1.5 text-[12.5px] font-semibold text-[var(--danger)]">
+              Delete
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <ModalSheet open={uploadOpen} onClose={() => setUploadOpen(false)} title="Upload Multiple PDFs" maxWidth="max-w-xl">
+        <MultiPdfDropzone collections={collections} defaultCollectionId={collFilter !== "all" ? collFilter : undefined} onUploaded={() => loadAll()} />
+      </ModalSheet>
+
+      <ModalSheet open={newCollOpen} onClose={() => setNewCollOpen(false)} title="New Collection" maxWidth="max-w-md">
+        <form onSubmit={handleCreateCollection} className="space-y-4">
+          <input required autoFocus value={newCollName} onChange={(e) => setNewCollName(e.target.value)} placeholder="e.g., Research, Contracts, Study Notes" className="ios-input w-full px-3.5 py-2.5 text-[14.5px]" />
+          <div className="flex items-center gap-2">
+            {FOLDER_COLORS.map((col) => (
+              <button key={col} type="button" onClick={() => setNewCollColor(col)} className={cn("h-8 w-8 rounded-full", newCollColor === col && "ring-2 ring-offset-2 ring-[var(--text-primary)]")} style={{ backgroundColor: col }} />
+            ))}
+          </div>
+          <button type="submit" className="ios-btn-primary w-full rounded-full py-2.5 text-[14.5px]">Create Collection</button>
+        </form>
+      </ModalSheet>
     </div>
   );
 }
 
 export default function LibraryPage() {
   return (
-    <Suspense fallback={<LibraryFallback />}>
-      <LibraryPageInner />
+    <Suspense fallback={<div className="p-8 text-[14px] text-[var(--text-tertiary)]">Loading library...</div>}>
+      <LibraryInner />
     </Suspense>
   );
 }

@@ -15,13 +15,32 @@ logger = logging.getLogger("app.request")
 _lock = threading.Lock()
 _request_counts: dict[tuple[str, str, int], int] = defaultdict(int)
 _request_durations: dict[tuple[str, str], float] = defaultdict(float)
+_request_duration_counts: dict[tuple[str, str], int] = defaultdict(int)
 _error_counts: dict[str, int] = defaultdict(int)
+
+
+def normalize_metric_path(path: str) -> str:
+    """Collapse identifier-like path segments so metric label cardinality stays bounded."""
+    parts = []
+    for segment in path.split("/"):
+        if not segment:
+            parts.append(segment)
+            continue
+        cleaned = segment.split(".", 1)[0]
+        looks_like_id = (
+            len(cleaned) >= 16
+            or (len(cleaned) >= 8 and all(c in "0123456789abcdefABCDEF-" for c in cleaned))
+            or cleaned.isdigit()
+        )
+        parts.append("{id}" if looks_like_id else segment)
+    return "/".join(parts)
 
 
 def observe_request(method: str, path: str, status_code: int, duration: float) -> None:
     with _lock:
         _request_counts[(method, path, int(status_code))] += 1
         _request_durations[(method, path)] += float(duration)
+        _request_duration_counts[(method, path)] += 1
         if status_code >= 500:
             _error_counts[path] += 1
 
@@ -30,6 +49,7 @@ def reset_metrics() -> None:
     with _lock:
         _request_counts.clear()
         _request_durations.clear()
+        _request_duration_counts.clear()
         _error_counts.clear()
 
 
@@ -68,7 +88,7 @@ def render_prometheus() -> str:
         ]
     )
     for (method, path), _total in sorted(durations.items()):
-        count = sum(v for (m, p, _s), v in counts.items() if m == method and p == path)
+        count = _request_duration_counts.get((method, path), 0)
         lines.append(
             f'pdfchat_http_request_duration_seconds_count{{method="{_escape_label(method)}",path="{_escape_label(path)}"}} {count}'
         )
@@ -114,8 +134,8 @@ class ObservabilityMiddleware:
             await self.app(scope, receive, send_wrapper)
         finally:
             duration = time.perf_counter() - started
-            # Avoid unbounded label cardinality for unknown paths.
-            label_path = path if len(path) < 120 else "/<long-path>"
+            # Normalize IDs out of the label so path cardinality stays bounded.
+            label_path = normalize_metric_path(path if len(path) < 120 else "/<long-path>")
             observe_request(method, label_path, status_code, duration)
             if path not in {"/metrics", "/health"}:
                 logger.info(

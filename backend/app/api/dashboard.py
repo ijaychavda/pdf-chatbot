@@ -11,6 +11,7 @@ from app.api.deps import get_current_user
 from app.core.db import get_db
 from app.models import Collection, Conversation, Document, SavedNote, User
 from app.serializers import PROCESSING_STATUSES, collection_out, document_out
+from app.services.limits import resolve_user_limits
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
@@ -60,7 +61,7 @@ def dashboard_summary(db: Session = Depends(get_db), user: User = Depends(get_cu
     ).all()
 
     storage_used = sum(d.size_bytes for d in docs)
-    storage_quota = user.storage_quota_b
+    storage_quota = resolve_user_limits(db, user)["storage_quota_bytes"]
     pages_indexed = sum((d.page_count or 0) for d in ready)
     chunks_total = sum((d.chunk_count or 0) for d in ready)
 

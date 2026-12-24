@@ -1,0 +1,71 @@
+from __future__ import annotations
+
+from tests.utils import headers, new_client, register, unique_email
+
+
+def test_api_key_scopes_are_enforced_and_security_routes_stay_cookie_only(client):
+    user = new_client()
+    register(user, "scope")
+    created = user.post(
+        "/api/v1/developer/api-keys",
+        json={"name": "Read only", "scopes": ["read"]},
+        headers=headers(user),
+    )
+    assert created.status_code == 201, created.text
+    api_key = created.json()["key"]
+    auth = {"Authorization": f"Bearer {api_key}"}
+    api_client = new_client()
+
+    assert api_client.get("/api/v1/me", headers=auth).status_code == 200
+    blocked_write = api_client.post(
+        "/api/v1/saved",
+        json={"title": "nope", "content": "should be blocked"},
+        headers=auth,
+    )
+    assert blocked_write.status_code == 403
+    blocked_account = api_client.delete("/api/v1/me/chats", headers=auth)
+    assert blocked_account.status_code == 403
+
+    writer = user.post(
+        "/api/v1/developer/api-keys",
+        json={"name": "Writer", "scopes": ["write"]},
+        headers=headers(user),
+    )
+    assert writer.status_code == 201
+    write_auth = {"Authorization": f"Bearer {writer.json()['key']}"}
+    writer_client = new_client()
+    allowed_write = writer_client.post(
+        "/api/v1/saved",
+        json={"title": "Allowed", "content": "write key can create notes"},
+        headers=write_auth,
+    )
+    assert allowed_write.status_code == 201, allowed_write.text
+    assert writer_client.post("/api/v1/mfa/setup", headers=write_auth).status_code == 403
+
+
+def test_webhooks_require_https_and_shares_reject_query_passwords(client):
+    user = new_client()
+    register(user, "hardening")
+    insecure_hook = user.post(
+        "/api/v1/developer/webhooks",
+        json={"url": "http://example.com/hook", "events": ["document.ingested"]},
+        headers=headers(user),
+    )
+    assert insecure_hook.status_code == 422
+
+    note = user.post(
+        "/api/v1/saved",
+        json={"title": "Note", "content": "Body", "tags": []},
+        headers=headers(user),
+    )
+    assert note.status_code == 201
+    created = user.post(
+        "/api/v1/shares",
+        json={"resource_type": "saved_note", "resource_id": note.json()["note"]["id"], "password": "secret1"},
+        headers=headers(user),
+    )
+    assert created.status_code == 201
+    token = created.json()["share"]["token"]
+    anon = new_client()
+    assert anon.get(f"/api/v1/share/{token}", params={"password": "secret1"}).status_code == 401
+    assert anon.post(f"/api/v1/share/{token}", json={"password": "secret1"}).status_code == 200

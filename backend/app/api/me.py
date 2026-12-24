@@ -10,7 +10,11 @@ from pydantic import ValidationError
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
-from app.api.deps import enforce_rate_limit, get_current_user
+from app.api.deps import (
+    enforce_last_super_admin,
+    enforce_rate_limit,
+    get_current_user,
+)
 from app.core.db import get_db
 from app.core.security import clear_auth_cookies, hash_password, verify_password
 from app.core.storage import get_storage
@@ -135,6 +139,7 @@ def change_password(
             detail="Your new password must be different from your current password.",
         )
     db_user.password_hash = hash_password(payload.new_password)
+    db_user.force_password_reset = False
     db_user.updated_at = utcnow()
     current_sid = getattr(request.state, "session_id", None)
     others = db.scalars(
@@ -301,14 +306,17 @@ def delete_account(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict:
+    enforce_rate_limit(request, "me:delete", 10, 900, suffix=user.id)
     if getattr(request.state, "impersonator_id", None):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You can't delete the account while impersonating it.",
         )
     db_user = _load_user(db, user.id)
-    if not verify_password(payload.password, db_user.password_hash):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Your password is incorrect.")
+    if db_user.password_hash:
+        if not payload.password or not verify_password(payload.password, db_user.password_hash):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Your password is incorrect.")
+    enforce_last_super_admin(db, db_user, new_status="deleted")
     storage_keys = list(db.scalars(select(Document.storage_key).where(Document.user_id == user.id)).all())
     # ORM-level cascade removes conversations/messages/citations/notes/sessions; DB FKs cascade
     # documents, chunks, ingestion jobs and collection links.

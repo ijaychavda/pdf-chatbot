@@ -17,13 +17,20 @@ class SlidingWindowRateLimiter:
 
     def __init__(self) -> None:
         self._events: dict[str, deque[float]] = defaultdict(deque)
+        self._expiry: dict[str, float] = {}
         self._lock = threading.Lock()
         self._redis = None
         self._redis_checked = False
+        self._redis_retry_at = 0.0
 
     def _redis_client(self):
-        if self._redis_checked:
+        if self._redis is not None:
             return self._redis
+        now = time.monotonic()
+        if self._redis_checked and not self._redis_retry_at:
+            return None
+        if now < self._redis_retry_at:
+            return None
         self._redis_checked = True
         try:
             from app.core.config import get_settings
@@ -38,7 +45,28 @@ class SlidingWindowRateLimiter:
         except Exception as exc:  # pragma: no cover - only when Redis is configured
             logger.warning("Redis rate limiter unavailable, using in-process fallback: %s", exc)
             self._redis = None
+            self._redis_retry_at = time.monotonic() + 30.0
         return self._redis
+
+    _REDIS_SLIDING_WINDOW_LUA = """
+local key = KEYS[1]
+local now = tonumber(ARGV[1])
+local window = tonumber(ARGV[2])
+local limit = tonumber(ARGV[3])
+local member = ARGV[4]
+redis.call('ZREMRANGEBYSCORE', key, 0, now - window)
+local count = redis.call('ZCARD', key)
+if count >= limit then
+  local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
+  if oldest and oldest[2] then
+    return math.max(1, math.floor((tonumber(oldest[2]) + window - now) / 1000))
+  end
+  return math.max(1, math.floor(window / 1000))
+end
+redis.call('ZADD', key, now, member)
+redis.call('EXPIRE', key, math.floor(window / 1000) + 1)
+return 0
+"""
 
     def _check_redis(self, key: str, limit: int, window_seconds: int) -> int | None | bool:
         client = self._redis_client()
@@ -48,27 +76,16 @@ class SlidingWindowRateLimiter:
         window_ms = window_seconds * 1000
         bucket_key = f"ratelimit:{key}"
         try:
-            pipe = client.pipeline()
-            pipe.zremrangebyscore(bucket_key, 0, now_ms - window_ms)
-            pipe.zcard(bucket_key)
-            pipe.zrange(bucket_key, 0, 0, withscores=True)
-            pipe.execute()
-            count = int(client.zcard(bucket_key) or 0)
-            if count >= limit:
-                oldest = client.zrange(bucket_key, 0, 0, withscores=True)
-                if oldest:
-                    retry_ms = max(1, int(oldest[0][1] + window_ms - now_ms))
-                    return max(1, retry_ms // 1000)
-                return max(1, window_seconds)
             member = f"{now_ms}:{threading.get_ident()}:{time.monotonic_ns()}"
-            pipe = client.pipeline()
-            pipe.zadd(bucket_key, {member: now_ms})
-            pipe.expire(bucket_key, window_seconds + 1)
-            pipe.execute()
-            return None
+            result = client.eval(
+                self._REDIS_SLIDING_WINDOW_LUA, 1, bucket_key, now_ms, window_ms, limit, member
+            )
+            retry = int(result or 0)
+            return retry if retry > 0 else None
         except Exception as exc:  # pragma: no cover - only when Redis is configured
             logger.warning("Redis rate limiter check failed, using in-process fallback: %s", exc)
             self._redis = None
+            self._redis_retry_at = time.monotonic() + 30.0
             return False
 
     def check(self, key: str, limit: int, window_seconds: int) -> int | None:
@@ -87,22 +104,22 @@ class SlidingWindowRateLimiter:
                 retry_after = max(1, int(bucket[0] + window_seconds - now))
                 return retry_after
             bucket.append(now)
-            # Opportunistic cleanup to keep memory bounded.
+            self._expiry[key] = now + window_seconds
+            # Opportunistic cleanup to keep memory bounded; only evict keys past their own window.
             if len(self._events) > 10_000:
-                stale = [k for k, q in self._events.items() if not q or q[-1] <= cutoff]
+                stale = [k for k, expires_at in self._expiry.items() if expires_at <= now]
                 for k in stale:
                     self._events.pop(k, None)
+                    self._expiry.pop(k, None)
             return None
 
     def reset(self) -> None:
         with self._lock:
             self._events.clear()
-        if self._redis is not None:
-            try:
-                self._redis = None
-                self._redis_checked = False
-            except Exception:
-                pass
+            self._expiry.clear()
+            self._redis = None
+            self._redis_checked = False
+            self._redis_retry_at = 0.0
 
 
 limiter = SlidingWindowRateLimiter()

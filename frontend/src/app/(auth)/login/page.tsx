@@ -1,253 +1,294 @@
 "use client";
 
+import React, { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useState, type FormEvent } from "react";
-import { useAuth } from "@/components/providers/auth-provider";
-import { useToast } from "@/components/providers/toast-provider";
-import {
-  AuthCard,
-  Checkbox,
-  FormError,
-  FormField,
-  OAuthButtons,
-  OrDivider,
-  PasswordInput,
-  useAuthProviders,
-} from "@/components/auth/auth-ui";
-import { BrandMark } from "@/components/ui/brand";
-import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/feedback";
-import { isValidEmail, safeNextPath } from "@/lib/auth";
-import { ApiError } from "@/lib/api";
-import { errorMessage, firstName } from "@/lib/format";
+import { motion } from "framer-motion";
+import { Check, Copy, Loader2 } from "lucide-react";
+import { useAuth, useToast } from "@/components/providers";
+import { BrandMark, ModalSheet } from "@/components/ui/primitives";
+import { apiFetch } from "@/lib/api";
+import { getGoogleAuthInfo, normalizeUser, startGoogleOAuth } from "@/lib/backend";
+import type { User } from "@/lib/types";
 
-interface FieldErrors {
-  email?: string;
-  password?: string;
-}
-
-function LoginForm() {
-  const router = useRouter();
-  const searchParams = useSearchParams();
-  const nextParam = searchParams.get("next");
-  const { login } = useAuth();
-  const { toast } = useToast();
-  const providers = useAuthProviders();
-
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [remember, setRemember] = useState(true);
-  const [errors, setErrors] = useState<FieldErrors>({});
-  const [formError, setFormError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [mfaRequired, setMfaRequired] = useState(false);
-  const [mfaCode, setMfaCode] = useState("");
-  const [useRecovery, setUseRecovery] = useState(false);
-
-  const validate = (): FieldErrors => {
-    const next: FieldErrors = {};
-    if (!email.trim()) next.email = "Enter your email address.";
-    else if (!isValidEmail(email)) next.email = "That email address doesn't look right.";
-    if (!password) next.password = "Enter your password.";
-    return next;
-  };
-
-  const onSubmit = async (event: FormEvent) => {
-    event.preventDefault();
-    if (busy) return;
-    const found = validate();
-    setErrors(found);
-    if (Object.keys(found).length > 0) return;
-    setBusy(true);
-    setFormError(null);
-    try {
-      const user = await login(
-        email,
-        password,
-        remember,
-        mfaRequired
-          ? useRecovery
-            ? { recovery_code: mfaCode.trim() }
-            : { mfa_code: mfaCode.trim() }
-          : undefined,
-      );
-      toast.success(`Welcome back, ${firstName(user.full_name)}`, "Your workspace is ready.");
-      router.replace(safeNextPath(nextParam));
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 401 && error.message === "mfa_required") {
-        setMfaRequired(true);
-        setFormError(null);
-        setBusy(false);
-        return;
-      }
-      setFormError(errorMessage(error));
-      setBusy(false);
-    }
-  };
-
-  const fillDemo = () => {
-    setEmail("demo@pdfchat.app");
-    setPassword("Demo1234!");
-    setRemember(true);
-    setErrors({});
-    setFormError(null);
-  };
-
+function GoogleLogo() {
   return (
-    <AuthCard>
-      <div className="mb-6 text-center">
-        <div className="mx-auto mb-4 w-fit">
-          <BrandMark className="size-14" />
-        </div>
-        <h1 className="text-[25px] font-bold tracking-[-0.022em] text-primary">Welcome back</h1>
-        <p className="mt-1 text-[14px] text-muted">Sign in to chat with your PDFs.</p>
-      </div>
-
-      <OAuthButtons disabled={busy} />
-      <OrDivider />
-
-      <form onSubmit={onSubmit} className="space-y-4" noValidate>
-        <FormError message={formError} />
-        <FormField label="Email" htmlFor="login-email" error={errors.email}>
-          <input
-            id="login-email"
-            name="email"
-            type="email"
-            inputMode="email"
-            autoComplete="email"
-            placeholder="you@example.com"
-            className="input-base"
-            value={email}
-            onChange={(event) => {
-              setEmail(event.target.value);
-              if (errors.email) setErrors((prev) => ({ ...prev, email: undefined }));
-              if (formError) setFormError(null);
-            }}
-            onBlur={() => {
-              if (email.trim() && !isValidEmail(email)) setErrors((prev) => ({ ...prev, email: "That email address doesn't look right." }));
-            }}
-            aria-invalid={errors.email ? "true" : undefined}
-            disabled={busy}
-          />
-        </FormField>
-
-        <FormField
-          label="Password"
-          htmlFor="login-password"
-          error={errors.password}
-          right={
-            <Link href="/forgot-password" className="text-[12.5px] font-semibold text-accent hover:underline">
-              Forgot password?
-            </Link>
-          }
-        >
-          <PasswordInput
-            id="login-password"
-            value={password}
-            onChange={(value) => {
-              setPassword(value);
-              if (errors.password) setErrors((prev) => ({ ...prev, password: undefined }));
-              if (formError) setFormError(null);
-            }}
-            autoComplete="current-password"
-            invalid={Boolean(errors.password)}
-            disabled={busy}
-          />
-        </FormField>
-
-        {mfaRequired ? (
-          <div className="rounded-[14px] border border-accent/20 bg-accent-soft/60 p-3.5 dark:border-accent/30">
-            <div className="mb-2 flex items-center justify-between gap-2">
-              <p className="text-[13px] font-semibold text-primary">
-                {useRecovery ? "Enter a recovery code" : "Enter your authenticator code"}
-              </p>
-              <button
-                type="button"
-                className="press text-[12px] font-semibold text-accent hover:underline"
-                onClick={() => {
-                  setUseRecovery((value) => !value);
-                  setMfaCode("");
-                  setFormError(null);
-                }}
-              >
-                {useRecovery ? "Use authenticator app" : "Use recovery code"}
-              </button>
-            </div>
-            <input
-              className="input-base h-11 w-full text-center text-[17px] font-semibold tracking-[0.2em]"
-              value={mfaCode}
-              onChange={(event) => {
-                setMfaCode(useRecovery ? event.target.value : event.target.value.replace(/\D/g, "").slice(0, 6));
-                if (formError) setFormError(null);
-              }}
-              placeholder={useRecovery ? "xxxxxx-xxxxxx" : "123456"}
-              inputMode={useRecovery ? "text" : "numeric"}
-              autoComplete="one-time-code"
-              autoFocus
-              maxLength={useRecovery ? 64 : 6}
-              disabled={busy}
-            />
-          </div>
-        ) : null}
-
-        <Checkbox id="login-remember" checked={remember} onChange={setRemember} disabled={busy}>
-          Remember this device
-        </Checkbox>
-
-        <Button type="submit" size="lg" fullWidth loading={busy} className="mt-1">
-          {busy ? "Signing in…" : mfaRequired ? "Verify and sign in" : "Sign In"}
-        </Button>
-      </form>
-
-      {providers.demo ? (
-        <div className="mt-5 rounded-[16px] border border-accent/15 bg-accent-soft/60 px-3.5 py-3 dark:border-accent/25">
-          <div className="flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-[12.5px] font-semibold text-primary">Explore the demo workspace</p>
-              <p className="truncate text-[12px] text-muted tabular">demo@pdfchat.app · Demo1234!</p>
-            </div>
-            <Button size="sm" variant="tinted" onClick={fillDemo} disabled={busy} className="shrink-0">
-              Use demo
-            </Button>
-          </div>
-        </div>
-      ) : null}
-
-      <p className="mt-6 text-center text-[13.5px] text-muted">
-        New to PDFChat?{" "}
-        <Link
-          href={nextParam ? `/signup?next=${encodeURIComponent(safeNextPath(nextParam))}` : "/signup"}
-          className="font-semibold text-accent hover:underline"
-        >
-          Create an account
-        </Link>
-      </p>
-    </AuthCard>
+    <svg className="h-[17px] w-[17px]" viewBox="0 0 24 24" aria-hidden="true">
+      <path fill="#4285F4" d="M23.52 12.27c0-.85-.08-1.68-.22-2.48H12v4.69h6.46a5.52 5.52 0 0 1-2.4 3.62v3h3.88c2.27-2.09 3.58-5.17 3.58-8.83Z" />
+      <path fill="#34A853" d="M12 24c3.24 0 5.95-1.07 7.94-2.9l-3.88-3c-1.08.72-2.45 1.15-4.06 1.15-3.13 0-5.78-2.11-6.72-4.96H1.27v3.1A12 12 0 0 0 12 24Z" />
+      <path fill="#FBBC05" d="M5.28 14.29A7.2 7.2 0 0 1 4.9 12c0-.8.14-1.57.38-2.29V6.61H1.27A12 12 0 0 0 0 12c0 1.94.46 3.77 1.27 5.39l4.01-3.1Z" />
+      <path fill="#EA4335" d="M12 4.75c1.76 0 3.34.6 4.59 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.27 6.61l4.01 3.1C6.22 6.86 8.87 4.75 12 4.75Z" />
+    </svg>
   );
 }
 
-function LoginFallback() {
+function AppleLogo() {
   return (
-    <AuthCard>
-      <div className="flex flex-col items-center">
-        <Skeleton className="size-14 rounded-[16px]" />
-        <Skeleton className="mt-4 h-7 w-44" />
-        <Skeleton className="mt-2 h-4 w-56" />
-      </div>
-      <Skeleton className="mt-6 h-11 w-full rounded-[14px]" />
-      <Skeleton className="mt-2.5 h-11 w-full rounded-[14px]" />
-      <Skeleton className="mt-6 h-10 w-full" />
-      <Skeleton className="mt-3 h-10 w-full" />
-      <Skeleton className="mt-5 h-12 w-full rounded-[14px]" />
-    </AuthCard>
+    <svg className="h-[16px] w-[16px] fill-current" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M16.36 12.69c.02 2.41 2.11 3.21 2.13 3.22-.02.06-.33 1.14-1.1 2.26-.66.96-1.35 1.92-2.43 1.94-1.06.02-1.4-.63-2.61-.63s-1.59.61-2.6.65c-1.04.04-1.83-1.04-2.5-2-1.36-1.97-2.4-5.56-1-7.98.69-1.2 1.93-1.96 3.28-1.98 1.02-.02 1.99.69 2.61.69.62 0 1.79-.85 3.02-.72.51.02 1.96.21 2.89 1.56-.07.05-1.72 1-1.69 2.99Zm-2.1-6.06c.55-.67.92-1.6.82-2.53-.79.03-1.75.53-2.32 1.2-.51.59-.95 1.53-.83 2.44.88.07 1.78-.45 2.33-1.11Z" />
+    </svg>
+  );
+}
+
+function LoginFormInner() {
+  const router = useRouter();
+  const params = useSearchParams();
+  const { user, loading, refreshUser, setUser } = useAuth();
+  const { toast } = useToast();
+
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [showPw, setShowPw] = useState(false);
+  const [remember, setRemember] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [googleInfo, setGoogleInfo] = useState<{
+    configured: boolean;
+    redirect_uri: string;
+    js_origin: string;
+  } | null>(null);
+  const [googleSheet, setGoogleSheet] = useState(false);
+  const [copiedUri, setCopiedUri] = useState(false);
+
+  useEffect(() => {
+    if (!loading && user) router.replace("/dashboard");
+  }, [user, loading, router]);
+
+  useEffect(() => {
+    getGoogleAuthInfo().then(setGoogleInfo).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    const gStatus = params.get("google");
+    if (gStatus === "not_configured") setGoogleSheet(true);
+    else if (gStatus === "cancelled") toast("Google sign-in was cancelled", "info");
+    else if (gStatus === "failed" || gStatus === "invalid_state") toast("Google sign-in failed. Please try again.", "error");
+    else if (gStatus === "unverified_email") toast("Google email must be verified.", "error");
+  }, [params, toast]);
+
+  const submitCredentials = async (em: string, pw: string) => {
+    setError(null);
+    setSubmitting(true);
+    try {
+      const res = await apiFetch<{ user: User }>("/api/v1/auth/login", {
+        method: "POST",
+        body: JSON.stringify({ email: em, password: pw, remember }),
+      });
+      setUser(normalizeUser(res.user as unknown as Record<string, unknown>));
+      const refreshed = await refreshUser();
+      const firstName = (refreshed?.full_name || res.user.full_name || "there").split(" ")[0];
+      toast(`Welcome back, ${firstName}!`, "success");
+      if (refreshed?.role === "admin") router.replace("/dashboard");
+      else router.replace("/dashboard");
+    } catch (err) {
+      setError((err as Error).message || "Sign in failed.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleGoogleClick = async () => {
+    if (!googleInfo?.configured) {
+      setGoogleSheet(true);
+      return;
+    }
+    try {
+      const url = await startGoogleOAuth();
+      if (url) window.location.assign(url);
+      else setGoogleSheet(true);
+    } catch (err) {
+      toast((err as Error).message || "Couldn't start Google sign-in.", "error");
+    }
+  };
+
+  const handleCopy = (text: string) => {
+    navigator.clipboard.writeText(text);
+    setCopiedUri(true);
+    toast("Copied Redirect URI", "success");
+    setTimeout(() => setCopiedUri(false), 1800);
+  };
+
+  return (
+    <div className="relative flex min-h-screen items-center justify-center overflow-hidden auth-ambient px-4 py-10">
+      {/* Subtle Apple ambient pearl circles (matches Canva Deck 1 Slide 2) */}
+      <div className="pointer-events-none absolute -left-24 top-12 h-[380px] w-[380px] rounded-full bg-[#007AFF]/[0.07] blur-2xl dark:bg-[#0A84FF]/[0.12]" />
+      <div className="pointer-events-none absolute -right-20 bottom-10 h-[320px] w-[320px] rounded-full bg-white/60 blur-xl dark:bg-[#5E5CE6]/[0.12]" />
+
+      <motion.div
+        initial={{ opacity: 0, y: 18, scale: 0.98 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        transition={{ type: "spring", stiffness: 360, damping: 32 }}
+        className="relative z-10 w-full max-w-[408px] rounded-[28px] bg-[var(--bg-surface)]/92 backdrop-blur-2xl border border-[var(--separator)] px-7 py-8 sm:px-8 shadow-[0_18px_50px_rgba(0,0,0,0.07)] dark:shadow-[0_18px_50px_rgba(0,0,0,0.55)]"
+      >
+        <div className="flex flex-col items-center text-center">
+          <BrandMark size={52} />
+          <h1 className="mt-4 text-[24px] font-bold tracking-[-0.02em] leading-tight">
+            Sign in to PDF Chatbot
+          </h1>
+          <p className="mt-1 text-[13.5px] text-[var(--text-secondary)]">
+            Grounded Hybrid RAG · All Q&amp;A · Interactive Quiz
+          </p>
+        </div>
+
+        {/* Native Apple & Google buttons (exact Canva Deck 1 Slide 2 layout) */}
+        <div className="mt-6 space-y-2.5">
+          <button
+            type="button"
+            onClick={handleGoogleClick}
+            className="flex w-full items-center justify-center gap-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--separator)] px-4 py-2.5 text-[14px] font-semibold text-[var(--text-primary)] shadow-[0_1px_2px_rgba(0,0,0,0.04)] hover:bg-[var(--bg-secondary)] transition active:scale-[0.98]"
+          >
+            <GoogleLogo />
+            <span>Continue with Google</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => toast("Apple Sign-In requires an Apple Developer Service ID in .env", "info")}
+            className="flex w-full items-center justify-center gap-2.5 rounded-full bg-[#000000] dark:bg-white dark:text-black px-4 py-2.5 text-[14px] font-semibold text-white hover:opacity-90 transition active:scale-[0.98]"
+          >
+            <AppleLogo />
+            <span>Continue with Apple</span>
+          </button>
+        </div>
+
+        <form onSubmit={(e) => { e.preventDefault(); submitCredentials(email, password); }} className="mt-6 space-y-3.5">
+          <div>
+            <label className="mb-1.5 block text-[12px] font-semibold text-[var(--text-secondary)]">
+              Email
+            </label>
+            <input
+              type="email"
+              required
+              autoComplete="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="name@studio.com"
+              className="ios-input w-full px-3.5 py-2.5 text-[14.5px]"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1.5 block text-[12px] font-semibold text-[var(--text-secondary)]">
+              Password
+            </label>
+            <div className="relative">
+              <input
+                type={showPw ? "text" : "password"}
+                required
+                autoComplete="current-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Enter your password"
+                className="ios-input w-full px-3.5 py-2.5 pr-14 text-[14.5px]"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPw((v) => !v)}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-[12.5px] font-semibold text-[var(--accent)] hover:underline"
+              >
+                {showPw ? "Hide" : "Show"}
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between pt-0.5 text-[12.5px]">
+            <label className="flex cursor-pointer items-center gap-2 text-[var(--text-secondary)]">
+              <input
+                type="checkbox"
+                checked={remember}
+                onChange={(e) => setRemember(e.target.checked)}
+                className="h-4 w-4 rounded accent-[#007AFF]"
+              />
+              Remember me
+            </label>
+            <Link href="/forgot-password" className="font-semibold text-[var(--accent)] hover:underline">
+              Forgot password?
+            </Link>
+          </div>
+
+          {error && (
+            <div className="rounded-xl bg-[var(--danger-soft)] px-3.5 py-2.5 text-[12.5px] font-medium text-[var(--danger)]">
+              {error}
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={submitting}
+            className="ios-btn-primary mt-1 flex w-full items-center justify-center gap-2 rounded-full px-4 py-2.5 text-[14.5px] shadow-[0_6px_18px_rgba(0,122,255,0.28)]"
+          >
+            {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
+            Sign In
+          </button>
+        </form>
+
+        {/* Proper breathing room under Sign In & Try Demo Workspace (fixed from Canva slide!) */}
+        <div className="mt-4 flex flex-col items-center gap-3.5">
+          <button
+            type="button"
+            disabled={submitting}
+            onClick={() => {
+              setEmail("demo@pdfchat.app");
+              setPassword("Demo1234!");
+              submitCredentials("demo@pdfchat.app", "Demo1234!");
+            }}
+            className="rounded-full bg-[var(--accent-soft)] px-5 py-2 text-[12.5px] font-semibold text-[var(--accent)] hover:bg-[var(--accent)] hover:text-white transition"
+          >
+            Try Demo Workspace
+          </button>
+
+          <p className="text-[12.5px] text-[var(--text-secondary)]">
+            New here?{" "}
+            <Link href="/signup" className="font-semibold text-[var(--accent)] hover:underline">
+              Create account
+            </Link>
+          </p>
+        </div>
+      </motion.div>
+
+      <ModalSheet
+        open={googleSheet}
+        onClose={() => setGoogleSheet(false)}
+        title="Enable Continue with Google"
+        subtitle="OAuth 2.0 + PKCE backend is ready — paste your Google Cloud keys."
+      >
+        <div className="space-y-4 text-[13.5px] leading-relaxed">
+          <ol className="list-decimal space-y-2 pl-5 text-[var(--text-secondary)]">
+            <li>Open Google Cloud Console → <strong className="text-[var(--text-primary)]">Google Auth Platform</strong> → Create an <strong className="text-[var(--text-primary)]">OAuth Client ID (Web app)</strong>.</li>
+            <li>Add your Gmail under <strong className="text-[var(--text-primary)]">Test users</strong>.</li>
+            <li>Add this exact Redirect URI:</li>
+          </ol>
+          <div className="flex items-center gap-2 rounded-2xl bg-[var(--bg-secondary)] p-3 border border-[var(--separator)]">
+            <code className="flex-1 truncate text-[12px]">
+              {googleInfo?.redirect_uri || "http://localhost:3010/api/v1/auth/oauth/google/callback"}
+            </code>
+            <button
+              onClick={() => handleCopy(googleInfo?.redirect_uri || "http://localhost:3010/api/v1/auth/oauth/google/callback")}
+              className="flex shrink-0 items-center gap-1 rounded-xl bg-[var(--bg-surface)] px-2.5 py-1.5 text-[12px] font-semibold border border-[var(--separator)]"
+            >
+              {copiedUri ? <Check className="h-3.5 w-3.5 text-[var(--success)]" /> : <Copy className="h-3.5 w-3.5" />}
+              Copy
+            </button>
+          </div>
+          <div className="rounded-2xl bg-[var(--bg-secondary)] p-3.5 text-[12px] font-mono border border-[var(--separator)]">
+            <p className="text-[var(--text-tertiary)]"># apps/api/.env</p>
+            <p>GOOGLE_CLIENT_ID=your-id.apps.googleusercontent.com</p>
+            <p>GOOGLE_CLIENT_SECRET=your-secret</p>
+          </div>
+          <button onClick={() => setGoogleSheet(false)} className="ios-btn-primary w-full rounded-full py-2.5 text-[14px]">
+            Got it
+          </button>
+        </div>
+      </ModalSheet>
+    </div>
   );
 }
 
 export default function LoginPage() {
   return (
-    <Suspense fallback={<LoginFallback />}>
-      <LoginForm />
+    <Suspense fallback={<div className="min-h-screen auth-ambient" />}>
+      <LoginFormInner />
     </Suspense>
   );
 }

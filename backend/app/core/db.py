@@ -84,10 +84,32 @@ def run_migrations() -> None:
     cfg = alembic_config()
     with engine.connect() as conn:
         current = MigrationContext.configure(conn).get_current_revision()
-        has_users = inspect(conn).has_table("users")
-    if has_users and current is None:
-        command.stamp(cfg, "0001_baseline")
-    command.upgrade(cfg, "head")
+        inspector = inspect(conn)
+        has_users = inspector.has_table("users")
+        if has_users and current is None:
+            from app import models  # noqa: F401  (register models on Base.metadata)
+
+            existing_tables = set(inspector.get_table_names())
+            all_tables_match = set(Base.metadata.tables).issubset(existing_tables)
+            all_columns_match = all_tables_match
+            if all_columns_match:
+                for table_name, table in Base.metadata.tables.items():
+                    existing_columns = {c["name"] for c in inspector.get_columns(table_name)}
+                    if not {c.name for c in table.columns}.issubset(existing_columns):
+                        all_columns_match = False
+                        break
+            # A create_all database already containing the current schema is stamped at head;
+            # an older baseline database is stamped at 0001 so later migrations can run.
+            command.stamp(cfg, "head" if all_columns_match else "0001_baseline")
+    if settings.is_postgres:
+        with engine.connect() as lock_conn:
+            lock_conn.execute(text("SELECT pg_advisory_lock(948213774)"))
+            try:
+                command.upgrade(cfg, "head")
+            finally:
+                lock_conn.execute(text("SELECT pg_advisory_unlock(948213774)"))
+    else:
+        command.upgrade(cfg, "head")
 
 
 def init_db() -> None:

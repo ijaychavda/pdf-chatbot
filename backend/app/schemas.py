@@ -80,6 +80,7 @@ class Preferences(BaseModel):
     response_style: Literal["concise", "balanced", "detailed"] = "balanced"
     strict_grounding: bool = True
     citation_count: int = Field(default=6, ge=3, le=10)
+    inline_citations: bool = True
     reduce_motion: bool = False
 
 
@@ -100,7 +101,7 @@ class UserUpdateRequest(BaseModel):
 
 
 class DeleteAccountRequest(BaseModel):
-    password: str = Field(min_length=1, max_length=128)
+    password: str | None = Field(default=None, max_length=128)
 
 
 # ---------------------------------------------------------------- Collections
@@ -190,7 +191,7 @@ class SavedNoteCreate(BaseModel):
     title: str | None = Field(default=None, max_length=240)
     content: str | None = Field(default=None, max_length=40000)
     tags: list[str] = Field(default_factory=list, max_length=12)
-    citations: list[dict[str, Any]] = Field(default_factory=list)
+    citations: list[dict[str, Any]] = Field(default_factory=list, max_length=100)
     folder: str | None = Field(default=None, max_length=120)
 
 
@@ -198,7 +199,7 @@ class SavedNoteUpdate(BaseModel):
     title: str | None = Field(default=None, max_length=240)
     tags: list[str] | None = Field(default=None, max_length=12)
     content: str | None = Field(default=None, max_length=40000)
-    citations: list[dict[str, Any]] | None = None
+    citations: list[dict[str, Any]] | None = Field(default=None, max_length=100)
     folder: str | None = Field(default=None, max_length=120)
 
 

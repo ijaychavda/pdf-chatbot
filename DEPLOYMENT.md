@@ -23,7 +23,7 @@ This launches:
 
 | Service | Port | Notes |
 | --- | --- | --- |
-| `web` | 3000 | Next.js frontend; proxies `/backend/*` to `api` |
+| `web` | 3000 | Next.js frontend; proxies `/api/*` to `api` |
 | `api` | 8000 | FastAPI; runs Alembic migrations on startup |
 | `db` | internal | PostgreSQL 16 + pgvector |
 | `redis` | internal | Shared rate limiter + ingestion queue (`INGESTION_MODE=redis`) |
@@ -55,12 +55,12 @@ Set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, and `SM
 
 ### Reverse proxy / TLS
 
-Terminate TLS at nginx/Caddy/Traefik in front of `web`, and optionally expose only `/backend` to the API. In production:
+Terminate TLS at nginx/Caddy/Traefik in front of `web`, and optionally expose only `/api` to the API. In production:
 
 - Set `COOKIE_SECURE=true`
 - Set `CORS_ORIGINS` to the exact public origin
 - Point `FRONTEND_URL` at the public https origin
-- If the API is exposed directly, route `/backend/*` to `http://api:8000/*` or configure `API_PROXY_TARGET`
+- If the API is exposed directly, route `/api/*` to `http://api:8000/*` or configure `API_PROXY_TARGET`
 
 ### Backups
 

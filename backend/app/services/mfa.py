@@ -55,7 +55,7 @@ def provisioning_uri(secret: str, account_email: str, *, issuer: str = "PDFChat"
 
 
 def generate_recovery_codes(count: int = 8) -> list[str]:
-    return [f"{secrets.token_hex(3)}-{secrets.token_hex(3)}" for _ in range(count)]
+    return [f"{secrets.token_hex(4)}-{secrets.token_hex(4)}" for _ in range(count)]
 
 
 def hash_recovery_codes(codes: list[str]) -> list[str]:

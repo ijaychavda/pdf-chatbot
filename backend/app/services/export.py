@@ -305,6 +305,16 @@ def note_to_pdf(note) -> bytes:
     return buffer.getvalue()
 
 
+def sanitize_csv_cell(value: Any) -> Any:
+    """Neutralize spreadsheet formula triggers in exported cells."""
+    if value is None:
+        return value
+    text = str(value)
+    if text and text[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + text
+    return text
+
+
 def note_to_anki_csv(note) -> str:
     import csv
 
@@ -321,5 +331,5 @@ def note_to_anki_csv(note) -> str:
             page = citation.get("page") or citation.get("page_number")
             sources.append(f"{name}{' p.' + str(page) if page else ''}")
         back += "\n\nSources: " + "; ".join(sources)
-    writer.writerow([front, back])
+    writer.writerow([sanitize_csv_cell(front), sanitize_csv_cell(back)])
     return buffer.getvalue()

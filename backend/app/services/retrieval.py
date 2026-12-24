@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.models import Document, DocumentChunk
+from app.services.access import accessible_documents_clause
 from app.services.embeddings import cosine_similarity, get_embedder
 from app.services.text import content_terms, query_terms, split_sentences, tokenize, truncate
 
@@ -274,28 +275,70 @@ def retrieve(
     embedder = get_embedder()
     active_model = embedder.model_id
     top_n = top_n or settings.rerank_top_n
+    query_vector = embedder.embed_query(query) if content_q_terms else None
 
+    light_columns = (
+        DocumentChunk.id,
+        DocumentChunk.document_id,
+        DocumentChunk.page_number,
+        DocumentChunk.section_title,
+        DocumentChunk.content,
+        DocumentChunk.embedding_model,
+        DocumentChunk.bbox_json,
+        Document.original_name,
+        Document.title,
+    )
+    full_columns = (*light_columns, DocumentChunk.embedding)
     base_query = (
-        select(
-            DocumentChunk.id,
-            DocumentChunk.document_id,
-            DocumentChunk.page_number,
-            DocumentChunk.section_title,
-            DocumentChunk.content,
-            DocumentChunk.embedding,
-            DocumentChunk.embedding_model,
-            DocumentChunk.bbox_json,
-            Document.original_name,
-            Document.title,
-        )
+        select(*(light_columns if settings.is_postgres else full_columns))
         .join(Document, Document.id == DocumentChunk.document_id)
         .where(
-            DocumentChunk.user_id == user_id,
-            Document.user_id == user_id,
+            accessible_documents_clause(user_id),
             DocumentChunk.document_id.in_(doc_ids),
         )
     )
-    rows = db.execute(base_query).all()
+
+    dense: list[tuple[str, float]] = []
+    keyword: list[tuple[str, float]] = []
+    if settings.is_postgres:
+        if content_q_terms and query_vector is not None:
+            distance = DocumentChunk.embedding.cosine_distance(query_vector)
+            dense_stmt = (
+                select(DocumentChunk.id, (1 - distance).label("score"))
+                .join(Document, Document.id == DocumentChunk.document_id)
+                .where(
+                    accessible_documents_clause(user_id),
+                    DocumentChunk.document_id.in_(doc_ids),
+                    DocumentChunk.embedding_model == active_model,
+                    DocumentChunk.embedding.is_not(None),
+                )
+                .order_by(distance.asc())
+                .limit(settings.dense_top_k)
+            )
+            dense = [(r.id, float(r.score)) for r in db.execute(dense_stmt).all()]
+
+            query_ts = func.websearch_to_tsquery("english", query)
+            tsv = func.to_tsvector("english", DocumentChunk.content)
+            kw_stmt = (
+                select(DocumentChunk.id, func.ts_rank_cd(tsv, query_ts).label("score"))
+                .join(Document, Document.id == DocumentChunk.document_id)
+                .where(
+                    accessible_documents_clause(user_id),
+                    DocumentChunk.document_id.in_(doc_ids),
+                    tsv.op("@@")(query_ts),
+                )
+                .order_by(func.ts_rank_cd(tsv, query_ts).desc())
+                .limit(settings.keyword_top_k)
+            )
+            keyword = [(r.id, float(r.score)) for r in db.execute(kw_stmt).all() if float(r.score) > 0]
+            candidate_ids = {cid for cid, _ in dense} | {cid for cid, _ in keyword}
+            if not candidate_ids:
+                return RetrievalResult(terms=terms, sufficient_evidence=False)
+            rows = db.execute(base_query.where(DocumentChunk.id.in_(candidate_ids))).all()
+        else:
+            rows = db.execute(base_query).all()
+    else:
+        rows = db.execute(base_query).all()
     if not rows:
         return RetrievalResult(terms=terms, sufficient_evidence=False)
 
@@ -305,7 +348,6 @@ def retrieve(
         chunks = _intent_sampling(rows, doc_ids, top_n, settings.rrf_k)
         return RetrievalResult(chunks=chunks, sufficient_evidence=bool(chunks), terms=[])
 
-    query_vector = embedder.embed_query(query)
     chunks_by_id: dict[str, RetrievedChunk] = {}
     texts: dict[str, str] = {}
     local_vecs: list[tuple[str, list[float] | None, str | None]] = []
@@ -327,38 +369,11 @@ def retrieve(
         )
         chunks_by_id[row.id] = chunk
         texts[row.id] = row.content
-        local_vecs.append((row.id, row.embedding, row.embedding_model))
+        if not settings.is_postgres:
+            local_vecs.append((row.id, row.embedding, row.embedding_model))
 
-    if settings.is_postgres:
-        distance = DocumentChunk.embedding.cosine_distance(query_vector)
-        dense_stmt = (
-            select(DocumentChunk.id, (1 - distance).label("score"))
-            .where(
-                DocumentChunk.user_id == user_id,
-                DocumentChunk.document_id.in_(doc_ids),
-                DocumentChunk.embedding_model == active_model,
-                DocumentChunk.embedding.is_not(None),
-            )
-            .order_by(distance.asc())
-            .limit(settings.dense_top_k)
-        )
-        dense = [(r.id, float(r.score)) for r in db.execute(dense_stmt).all()]
-
-        query_ts = func.websearch_to_tsquery("english", query)
-        tsv = func.to_tsvector("english", DocumentChunk.content)
-        kw_stmt = (
-            select(DocumentChunk.id, func.ts_rank_cd(tsv, query_ts).label("score"))
-            .where(
-                DocumentChunk.user_id == user_id,
-                DocumentChunk.document_id.in_(doc_ids),
-                tsv.op("@@")(query_ts),
-            )
-            .order_by(func.ts_rank_cd(tsv, query_ts).desc())
-            .limit(settings.keyword_top_k)
-        )
-        keyword = [(r.id, float(r.score)) for r in db.execute(kw_stmt).all() if float(r.score) > 0]
-    else:
-        dense = _dense_local(local_vecs, query_vector, active_model, settings.dense_top_k)
+    if not settings.is_postgres:
+        dense = _dense_local(local_vecs, query_vector or [], active_model, settings.dense_top_k)
         keyword = _bm25_scores(texts, terms, settings.keyword_top_k)
 
     # If the embedding provider/model changed, dense search may be empty while keyword search

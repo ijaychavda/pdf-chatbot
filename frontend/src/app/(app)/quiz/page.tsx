@@ -1,517 +1,452 @@
 "use client";
 
-import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import React, { Suspense, useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { BrainCircuit, CheckCircle2, Clock, Loader2, RotateCcw, Sparkles } from "lucide-react";
+import { useToast } from "@/components/providers";
+import { SegmentedControl } from "@/components/ui/primitives";
 import {
-  ArrowRight,
-  CircleAlert,
-  Clock,
-  GraduationCap,
-  ListChecks,
-  Plus,
-  RefreshCw,
-  Sparkles,
-  Target,
-  Trash2,
-  TrendingUp,
-  Trophy,
-} from "lucide-react";
-import { api } from "@/lib/api";
-import { cn, errorMessage, formatDateTime, formatNumber, formatRelative, pluralize } from "@/lib/format";
-import type { QuizConfig, QuizHistoryItem, QuizStats } from "@/lib/types";
-import { useToast } from "@/components/providers/toast-provider";
-import { HeaderActions } from "@/components/layout/header-actions";
-import { Button } from "@/components/ui/button";
-import { ConfirmDialog } from "@/components/ui/sheet";
-import { Badge, ProgressBar, ProgressRing } from "@/components/ui/status-badge";
-import { EmptyState, InlineError, SectionHeader, Skeleton } from "@/components/ui/feedback";
-import { formatDuration, percentText, scoreTone, toQuizPayload } from "@/components/quiz/quiz-ui";
+  createSavedNote,
+  generateQuiz,
+  generateWeakAreasQuiz,
+  getQuizAttempt,
+  listDocuments,
+  listQuizAttempts,
+  listQuizSummaries,
+  submitQuiz,
+} from "@/lib/backend";
+import type { PdfDocument, QuizAttempt, QuizSummary } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
-const QUICK_START_CONFIG: QuizConfig = {
-  question_count: 10,
-  difficulty: "mixed",
-  question_type: "mixed",
-  include_timer: false,
-  source_scope: "all_pdfs",
-  selected_pdf_ids: [],
-  collection_id: null,
-};
-
-function StatCard({
-  icon,
-  tint,
-  label,
-  value,
-  sub,
-  progress,
-  progressTone,
-}: {
-  icon: ReactNode;
-  tint: string;
-  label: string;
-  value: string;
-  sub: string;
-  progress?: number;
-  progressTone?: "accent" | "success" | "danger" | "warning";
-}) {
+function ScoreRing({ pct }: { pct: number }) {
+  const size = 148;
+  const stroke = 12;
+  const r = (size - stroke) / 2;
+  const circ = 2 * Math.PI * r;
+  const offset = circ - (pct / 100) * circ;
   return (
-    <div className="flex flex-col overflow-hidden rounded-[20px] bg-surface p-4 shadow-card dark:border dark:border-white/[0.06] sm:p-[var(--card-pad)]">
-      <div className="flex items-start justify-between gap-2">
-        <span className="text-[12.5px] font-semibold leading-snug text-muted">{label}</span>
-        <span className={cn("grid size-8 shrink-0 place-items-center rounded-[10px] [&>svg]:size-4", tint)}>{icon}</span>
-      </div>
-      <p className="mt-2 text-[28px] font-bold leading-none tracking-[-0.03em] text-primary tabular">{value}</p>
-      <p className="mt-2 truncate text-[12px] leading-snug text-muted" title={sub}>
-        {sub}
-      </p>
-      {progress !== undefined ? <ProgressBar value={progress} tone={progressTone} className="mt-2.5 h-1.5" /> : null}
-    </div>
-  );
-}
-
-function QuizHubSkeleton() {
-  return (
-    <div className="page-container pt-6 sm:pt-8">
-      <div className="flex items-end justify-between gap-4">
-        <div>
-          <Skeleton className="h-9 w-44" />
-          <Skeleton className="mt-2.5 h-4 w-72 max-w-[70vw]" />
-        </div>
-        <Skeleton className="hidden h-10 w-32 rounded-full lg:block" />
-      </div>
-      <Skeleton className="mt-5 h-[168px] w-full rounded-[24px] sm:mt-6" />
-      <div className="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
-        {Array.from({ length: 4 }).map((_, index) => (
-          <div key={index} className="rounded-[20px] bg-surface p-4 shadow-card dark:border dark:border-white/[0.06]">
-            <Skeleton className="h-4 w-20" />
-            <Skeleton className="mt-4 h-8 w-16" />
-            <Skeleton className="mt-3 h-3 w-28" />
-          </div>
-        ))}
-      </div>
-      <Skeleton className="mt-8 mb-3 h-6 w-40" />
-      <div className="space-y-3">
-        {Array.from({ length: 2 }).map((_, index) => (
-          <Skeleton key={index} className="h-[104px] w-full rounded-[20px]" />
-        ))}
+    <div className="relative flex items-center justify-center" style={{ width: size, height: size }}>
+      <svg width={size} height={size} className="-rotate-90">
+        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="var(--bg-secondary)" strokeWidth={stroke} />
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={r}
+          fill="none"
+          stroke={pct >= 70 ? "var(--accent)" : "var(--warning)"}
+          strokeWidth={stroke}
+          strokeDasharray={circ}
+          strokeDashoffset={offset}
+          strokeLinecap="round"
+        />
+      </svg>
+      <div className="absolute text-center">
+        <p className="text-[32px] font-bold tracking-tight tabular-nums leading-none">{pct}%</p>
+        <p className="mt-1 text-[12px] text-[var(--text-tertiary)]">Score</p>
       </div>
     </div>
   );
 }
 
-function HistoryCard({
-  item,
-  retaking,
-  onRetake,
-  onDelete,
-}: {
-  item: QuizHistoryItem;
-  retaking: boolean;
-  onRetake: () => void;
-  onDelete: () => void;
-}) {
-  const titles = item.source_titles ?? [];
-  const mainTitle = titles.length > 0 ? titles.slice(0, 2).join(" + ") : "Practice quiz";
-  const extra = titles.length > 2 ? ` +${titles.length - 2} more` : "";
-  const tone = scoreTone(item.percentage);
-  const toneText = tone === "success" ? "text-success" : tone === "warning" ? "text-warning" : "text-danger";
-
-  return (
-    <article className="rounded-[20px] bg-surface p-4 shadow-card transition-shadow dark:border dark:border-white/[0.06] sm:p-5">
-      <div className="flex flex-wrap items-start gap-4">
-        <ProgressRing value={item.percentage} size={56} stroke={5} className="shrink-0">
-          <span className={cn("text-[13px] font-bold tabular", toneText)}>{percentText(item.percentage)}</span>
-        </ProgressRing>
-
-        <div className="min-w-0 flex-1 basis-[220px]">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <h3
-              className="min-w-0 max-w-full truncate text-[15.5px] font-semibold leading-snug tracking-[-0.01em] text-primary"
-              title={titles.join(" + ")}
-            >
-              {mainTitle}
-              {extra}
-            </h3>
-            {item.passed ? (
-              <Badge tone="success">Passed</Badge>
-            ) : (
-              <Badge tone="warning">Needs review</Badge>
-            )}
-          </div>
-          <p className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12.5px] text-muted">
-            <span>
-              Score{" "}
-              <span className="font-semibold text-primary tabular">
-                {item.score}/{item.total}
-              </span>
-            </span>
-            <span aria-hidden className="text-faint">
-              ·
-            </span>
-            <span>{pluralize(item.question_count, "question")}</span>
-            {item.time_taken_seconds != null ? (
-              <>
-                <span aria-hidden className="text-faint">
-                  ·
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <Clock className="size-3.5" />
-                  {formatDuration(item.time_taken_seconds)}
-                </span>
-              </>
-            ) : null}
-            <span aria-hidden className="text-faint">
-              ·
-            </span>
-            <span title={formatDateTime(item.completed_at)}>{formatRelative(item.completed_at)}</span>
-          </p>
-        </div>
-
-        <div className="flex w-full items-center gap-2 sm:w-auto">
-          <Link
-            href={`/quiz/result/${item.id}`}
-            className="press inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-full bg-accent-soft px-4 text-[13px] font-semibold text-accent transition-colors hover:brightness-95 sm:flex-none"
-          >
-            Review
-            <ArrowRight className="size-3.5" />
-          </Link>
-          <Button
-            variant="secondary"
-            size="sm"
-            className="h-9 rounded-full"
-            leftIcon={<RefreshCw className="size-3.5" />}
-            loading={retaking}
-            disabled={retaking}
-            onClick={onRetake}
-          >
-            Retake
-          </Button>
-          <button
-            type="button"
-            onClick={onDelete}
-            disabled={retaking}
-            aria-label="Delete quiz attempt"
-            title="Delete attempt"
-            className="press grid size-9 shrink-0 place-items-center rounded-full text-faint transition-colors hover:bg-danger-soft hover:text-danger disabled:opacity-40"
-          >
-            <Trash2 className="size-4" />
-          </button>
-        </div>
-      </div>
-    </article>
-  );
-}
-
-export default function QuizHubPage() {
-  const router = useRouter();
+function QuizInner() {
+  const params = useSearchParams();
   const { toast } = useToast();
 
-  const [history, setHistory] = useState<QuizHistoryItem[]>([]);
-  const [stats, setStats] = useState<QuizStats | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadedOnce, setLoadedOnce] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [reloadKey, setReloadKey] = useState(0);
+  const [docs, setDocs] = useState<PdfDocument[]>([]);
+  const [quizzes, setQuizzes] = useState<QuizSummary[]>([]);
+  const [latestAttempt, setLatestAttempt] = useState<QuizAttempt | null>(null);
+  const [activeQuiz, setActiveQuiz] = useState<QuizSummary | null>(null);
 
-  const [retakeId, setRetakeId] = useState<string | null>(null);
-  const [quickStarting, setQuickStarting] = useState(false);
-  const [deleteTarget, setDeleteTarget] = useState<QuizHistoryItem | null>(null);
+  const [qIdx, setQIdx] = useState(0);
+  const [answers, setAnswers] = useState<Record<string, number>>({});
+  const [checked, setChecked] = useState<boolean>(false);
+  const [secondsLeft, setSecondsLeft] = useState(600);
+  const [startTs, setStartTs] = useState<number>(Date.now());
+
+  const [selectedDocId, setSelectedDocId] = useState("all");
+  const [difficulty, setDifficulty] = useState<"easy" | "medium" | "hard" | "mixed">("mixed");
+  const [quizType, setQuizType] = useState<"mcq" | "tf" | "mixed">("mcq");
+  const [count, setCount] = useState(6);
+  const [creating, setCreating] = useState(false);
+
+  const loadQuiz = useCallback(async (quizId: string) => {
+    try {
+      const res = await getQuizAttempt(quizId);
+      setActiveQuiz(res.quiz);
+      if (res.attempt) setLatestAttempt(res.attempt);
+      setQIdx(0);
+      setAnswers({});
+      setChecked(false);
+      setSecondsLeft(res.quiz.time_limit_sec || 600);
+      setStartTs(Date.now());
+    } catch (err) {
+      toast((err as Error).message, "error");
+    }
+  }, [toast]);
+
+  const loadInitial = useCallback(async () => {
+    try {
+      const [dRes, qRes, aRes] = await Promise.all([
+        listDocuments({ status: "ready" }),
+        listQuizSummaries(),
+        listQuizAttempts(),
+      ]);
+      setDocs(dRes.documents);
+      setQuizzes(qRes);
+      if (aRes.attempts[0]) setLatestAttempt(aRes.attempts[0]);
+
+      const reqQuiz = params.get("quizId");
+      if (reqQuiz) {
+        await loadQuiz(reqQuiz);
+      } else if (qRes[0]) {
+        await loadQuiz(qRes[0].id);
+      }
+    } catch (err) {
+      toast((err as Error).message, "error");
+    }
+  }, [params, loadQuiz, toast]);
 
   useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    (async () => {
-      try {
-        const [historyRes, statsRes] = await Promise.all([
-          api.quiz.history({ limit: 50 }),
-          api.quiz.stats(),
-        ]);
-        if (cancelled) return;
-        setHistory(historyRes.items);
-        setStats(statsRes);
-        setError(null);
-      } catch (err) {
-        if (!cancelled) setError(errorMessage(err));
-      } finally {
-        if (!cancelled) {
-          setLoading(false);
-          setLoadedOnce(true);
-        }
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [reloadKey]);
+    loadInitial();
+  }, [loadInitial]);
 
-  const handleQuickStart = useCallback(async () => {
-    if (quickStarting) return;
-    setQuickStarting(true);
+  useEffect(() => {
+    if (!activeQuiz) return;
+    const t = setInterval(() => {
+      setSecondsLeft((s) => (s > 0 ? s - 1 : 0));
+    }, 1000);
+    return () => clearInterval(t);
+  }, [activeQuiz]);
+
+  const handleGenerate = async () => {
+    setCreating(true);
     try {
-      const attempt = await api.quiz.generate(QUICK_START_CONFIG);
-      router.push(`/quiz/attempt/${attempt.quiz_id}`);
-    } catch (err) {
-      toast.error("Couldn't start a quick quiz", errorMessage(err));
-      setQuickStarting(false);
-    }
-  }, [quickStarting, router, toast]);
-
-  const handleRetake = useCallback(
-    async (item: QuizHistoryItem) => {
-      if (retakeId) return;
-      setRetakeId(item.id);
-      try {
-        const previous = await api.quiz.get(item.id);
-        const fresh = await api.quiz.generate(toQuizPayload(previous.config));
-        router.push(`/quiz/attempt/${fresh.quiz_id}`);
-      } catch (err) {
-        toast.error("Couldn't generate a retake", errorMessage(err));
-        setRetakeId(null);
+      const docIds = selectedDocId === "all" ? docs.map((d) => d.id) : [selectedDocId];
+      if (docIds.length === 0) {
+        toast("Upload and index a PDF before generating a quiz.", "info");
+        return;
       }
-    },
-    [retakeId, router, toast],
-  );
-
-  const handleDelete = useCallback(async () => {
-    if (!deleteTarget) return;
-    try {
-      await api.quiz.remove(deleteTarget.id);
-      setDeleteTarget(null);
-      toast.success("Quiz deleted", "The attempt was removed from your history.");
-      setReloadKey((value) => value + 1);
+      const res = await generateQuiz({
+        document_ids: docIds,
+        count,
+        difficulty,
+        quiz_type: quizType,
+      });
+      setQuizzes((p) => [res.quiz, ...p.filter((q) => q.id !== res.quiz.id)]);
+      setActiveQuiz(res.quiz);
+      setQIdx(0);
+      setAnswers({});
+      setChecked(false);
+      setSecondsLeft(res.quiz.time_limit_sec || 600);
+      setStartTs(Date.now());
+      toast(`Quiz ready (${res.quiz.question_count} questions)`, "success");
     } catch (err) {
-      toast.error("Couldn't delete quiz", errorMessage(err));
+      toast((err as Error).message, "error");
+    } finally {
+      setCreating(false);
     }
-  }, [deleteTarget, toast]);
+  };
 
-  if (!loadedOnce && loading) return <QuizHubSkeleton />;
+  const handleSubmit = async () => {
+    if (!activeQuiz) return;
+    try {
+      const res = await submitQuiz(activeQuiz.id, answers, activeQuiz);
+      setLatestAttempt(res.attempt);
+      toast(`Scored ${res.attempt.score_pct}%!`, res.attempt.passed ? "success" : "info");
+    } catch (err) {
+      toast((err as Error).message, "error");
+    }
+  };
 
-  if (!loadedOnce && error) {
-    return (
-      <div className="page-container pt-10">
-        <EmptyState
-          icon={<CircleAlert />}
-          title="We couldn't load your quizzes"
-          description={error}
-          action={
-            <Button onClick={() => setReloadKey((value) => value + 1)} loading={loading}>
-              Try again
-            </Button>
-          }
-        />
-      </div>
-    );
-  }
+  const handleRetakeWrong = async () => {
+    if (!latestAttempt) return;
+    try {
+      const res = await generateWeakAreasQuiz();
+      setActiveQuiz(res.quiz);
+      setQuizzes((p) => [res.quiz, ...p.filter((q) => q.id !== res.quiz.id)]);
+      setQIdx(0);
+      setAnswers({});
+      setChecked(false);
+      setSecondsLeft(res.quiz.time_limit_sec || 600);
+      setStartTs(Date.now());
+      toast("Loaded a practice quiz for your weak areas!", "success");
+    } catch (err) {
+      toast((err as Error).message, "info");
+    }
+  };
 
-  const taken = stats?.quizzes_taken ?? 0;
-  const hasStats = taken > 0 && stats !== null;
-  const accuracy =
-    stats && stats.questions_answered > 0 ? (stats.correct_answers / stats.questions_answered) * 100 : 0;
+  const currentQ = activeQuiz?.questions?.[qIdx];
+  const chosenIdx = currentQ ? answers[currentQ.id] : undefined;
+  const totalQs = activeQuiz?.questions?.length || 1;
+  const mm = String(Math.floor(secondsLeft / 60)).padStart(2, "0");
+  const ss = String(secondsLeft % 60).padStart(2, "0");
 
   return (
-    <div className="page-container pt-5 sm:pt-7">
-      {/* Header */}
-      <header className="flex items-end justify-between gap-4">
-        <div className="min-w-0">
-          <h1 className="text-large-title text-primary">Quizzes</h1>
-          <p className="mt-1.5 text-[13.5px] text-muted sm:text-[14px]">
-            Exam practice built from your PDFs
-            <span className="mx-1.5 text-faint">·</span>
-            Every answer cites its source page
+    <div className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-7 lg:px-8 space-y-5">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-[32px] sm:text-[36px] font-bold tracking-[-0.03em] leading-tight">
+            Interactive Quiz &amp; Results
+          </h1>
+          <p className="mt-0.5 text-[14px] text-[var(--text-secondary)]">
+            Grounded MCQs &amp; True/False questions with instant PDF page citations and score breakdown.
           </p>
         </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <Link
-            href="/quiz/create"
-            className="press hidden h-10 items-center gap-2 rounded-full bg-accent px-4 text-[14px] font-semibold text-on-accent shadow-sm transition-colors hover:bg-accent-hover sm:inline-flex"
-          >
-            <Plus className="size-4" strokeWidth={2.6} />
-            New quiz
-          </Link>
-          <HeaderActions className="hidden lg:flex" />
-        </div>
-      </header>
+      </div>
 
-      {error ? (
-        <InlineError message={`Couldn't refresh quizzes: ${error}`} className="mt-4" />
-      ) : null}
+      {/* Quick Generator Bar */}
+      <div className="ios-card flex flex-wrap items-center gap-2.5 p-3.5">
+        <select value={selectedDocId} onChange={(e) => setSelectedDocId(e.target.value)} className="rounded-full bg-[var(--bg-secondary)] px-3 py-1.5 text-[12.5px] font-semibold outline-none">
+          <option value="all">Source: All PDFs</option>
+          {docs.map((d) => <option key={d.id} value={d.id}>{d.title}</option>)}
+        </select>
+        <select value={count} onChange={(e) => setCount(Number(e.target.value))} className="rounded-full bg-[var(--bg-secondary)] px-3 py-1.5 text-[12.5px] font-semibold outline-none">
+          {[5, 6, 10, 15, 20].map((n) => <option key={n} value={n}>{n} Questions</option>)}
+        </select>
+        <select value={difficulty} onChange={(e) => setDifficulty(e.target.value as typeof difficulty)} className="rounded-full bg-[var(--bg-secondary)] px-3 py-1.5 text-[12.5px] font-semibold outline-none">
+          <option value="mixed">Mixed</option>
+          <option value="easy">Easy</option>
+          <option value="medium">Medium</option>
+          <option value="hard">Hard</option>
+        </select>
+        <SegmentedControl
+          layoutId="quiz-type-seg"
+          value={quizType}
+          onChange={setQuizType}
+          options={[
+            { value: "mcq", label: "MCQ" },
+            { value: "tf", label: "True/False" },
+            { value: "mixed", label: "Mixed" },
+          ]}
+        />
+        <button
+          disabled={creating || docs.length === 0}
+          onClick={handleGenerate}
+          className="ios-btn-primary ml-auto inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-[13px]"
+        >
+          {creating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+          New Quiz
+        </button>
+      </div>
 
-      {/* Hero CTA */}
-      <section
-        aria-label="Create a quiz"
-        className="relative mt-5 overflow-hidden rounded-[24px] bg-surface p-5 shadow-card dark:border dark:border-white/[0.06] sm:mt-6 sm:p-6"
-      >
-        <div
-          aria-hidden
-          className="pointer-events-none absolute -right-16 -top-20 size-64 rounded-full bg-accent-soft blur-2xl"
-        />
-        <div
-          aria-hidden
-          className="pointer-events-none absolute -bottom-24 right-24 size-56 rounded-full bg-indigo-soft blur-2xl"
-        />
-        <div className="relative flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex items-start gap-4">
-            <span className="grid size-12 shrink-0 place-items-center rounded-[16px] bg-gradient-to-br from-accent to-indigo text-white shadow-sm">
-              <GraduationCap className="size-6" />
-            </span>
-            <div className="min-w-0">
-              <h2 className="text-[20px] font-semibold leading-tight tracking-[-0.015em] text-primary sm:text-[22px]">
-                Turn your PDFs into a practice exam
-              </h2>
-              <p className="mt-1.5 max-w-[560px] text-[13.5px] leading-relaxed text-muted">
-                Generate MCQs, true/false and short-answer questions straight from your indexed PDFs. Questions are
-                grounded in the document text and include page citations, so you can revise with confidence.
-              </p>
+      {/* Exact Canva Deck 1 Slide 7 Split Layout: Live Quiz (Left) | Quiz Results Ring (Right) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        {/* Live Quiz Card */}
+        <div className="lg:col-span-6 ios-card p-6 flex flex-col justify-between space-y-5">
+          {!currentQ || !activeQuiz ? (
+            <div className="py-16 text-center space-y-2">
+              <BrainCircuit className="mx-auto h-10 w-10 text-[var(--accent)]" />
+              <p className="font-semibold">Click New Quiz to start practicing</p>
             </div>
-          </div>
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-center lg:shrink-0">
-            <Link
-              href="/quiz/create"
-              className="press inline-flex h-11 items-center justify-center gap-2 rounded-full bg-accent px-5 text-[14.5px] font-semibold text-on-accent shadow-sm transition-colors hover:bg-accent-hover"
-            >
-              <Plus className="size-4" strokeWidth={2.6} />
-              Create a quiz
-            </Link>
-            <Button
-              variant="outline"
-              className="h-11 rounded-full"
-              leftIcon={<Sparkles className="size-4" />}
-              loading={quickStarting}
-              onClick={() => void handleQuickStart()}
-            >
-              Quick 10-question mix
-            </Button>
-          </div>
+          ) : (
+            <>
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-tertiary)]">
+                      Live Quiz
+                    </p>
+                    <h2 className="text-[18px] font-bold tracking-tight tabular-nums">
+                      Question {qIdx + 1} of {totalQs}
+                    </h2>
+                  </div>
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-secondary)] px-3 py-1 text-[12.5px] font-semibold tabular-nums">
+                    <Clock className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                    {mm}:{ss}
+                  </span>
+                </div>
+
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-secondary)]">
+                  <div
+                    className="h-full rounded-full bg-[var(--accent)] transition-all"
+                    style={{ width: `${Math.round(((qIdx + 1) / totalQs) * 100)}%` }}
+                  />
+                </div>
+
+                <p className="pt-2 text-[17px] font-semibold leading-snug tracking-tight">
+                  {currentQ.prompt}
+                </p>
+
+                <div className="space-y-2.5 pt-1">
+                  {currentQ.options.map((opt, idx) => {
+                    const selected = chosenIdx === idx;
+                    const letter = String.fromCharCode(65 + idx);
+                    return (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => {
+                          setAnswers((p) => ({ ...p, [currentQ.id]: idx }));
+                          setChecked(true);
+                        }}
+                        className={cn(
+                          "flex w-full items-center gap-3 rounded-2xl px-4 py-3 text-left text-[13.5px] font-medium transition border",
+                          selected
+                            ? "bg-[var(--accent)] text-white border-transparent shadow-[0_4px_12px_rgba(0,122,255,0.25)]"
+                            : "bg-[var(--bg-secondary)] text-[var(--text-primary)] border-transparent hover:border-[var(--accent)]/40",
+                        )}
+                      >
+                        <span className={cn("font-bold", selected ? "text-white" : "text-[var(--text-tertiary)]")}>
+                          {letter}
+                        </span>
+                        <span className="flex-1 leading-snug">{opt}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {checked && chosenIdx !== undefined && currentQ.correct_index >= 0 && (
+                  <div
+                    className={cn(
+                      "rounded-2xl px-4 py-3 text-[13px] leading-relaxed",
+                      chosenIdx === currentQ.correct_index
+                        ? "bg-[var(--success-soft)] text-[var(--text-primary)]"
+                        : "bg-[var(--danger-soft)] text-[var(--text-primary)]",
+                    )}
+                  >
+                    <p className={cn("font-semibold", chosenIdx === currentQ.correct_index ? "text-[var(--success)]" : "text-[var(--danger)]")}>
+                      {chosenIdx === currentQ.correct_index ? "Correct!" : "Review source"}
+                    </p>
+                    <p className="mt-0.5 text-[12.5px] text-[var(--text-secondary)]">{currentQ.explanation}</p>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between gap-2 pt-2">
+                <button
+                  disabled={qIdx === 0}
+                  onClick={() => { setQIdx((i) => Math.max(0, i - 1)); setChecked(false); }}
+                  className="ios-btn-secondary rounded-full px-4 py-2 text-[13px] disabled:opacity-40"
+                >
+                  Previous
+                </button>
+                {qIdx + 1 < totalQs ? (
+                  <button
+                    onClick={() => { setQIdx((i) => i + 1); setChecked(false); }}
+                    className="ios-btn-primary rounded-full px-6 py-2 text-[13px]"
+                  >
+                    Next question
+                  </button>
+                ) : (
+                  <button
+                    onClick={handleSubmit}
+                    className="ios-btn-primary inline-flex items-center gap-1.5 rounded-full px-6 py-2 text-[13px]"
+                  >
+                    <CheckCircle2 className="h-4 w-4" />
+                    Submit Quiz
+                  </button>
+                )}
+              </div>
+            </>
+          )}
         </div>
-      </section>
 
-      {/* Stats */}
-      <section className="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4" aria-label="Quiz statistics">
-        <StatCard
-          icon={<ListChecks />}
-          tint="bg-accent-soft text-accent"
-          label="Quizzes taken"
-          value={formatNumber(taken)}
-          sub={hasStats ? `Completed ${pluralize(taken, "attempt")}` : "No completed quizzes yet"}
-        />
-        <StatCard
-          icon={<TrendingUp />}
-          tint="bg-indigo-soft text-indigo"
-          label="Average score"
-          value={hasStats && stats ? percentText(stats.average_score) : "—"}
-          sub={hasStats ? "Across all completed quizzes" : "Your average will appear here"}
-          progress={hasStats ? stats?.average_score : undefined}
-          progressTone={hasStats && stats ? scoreTone(stats.average_score) : undefined}
-        />
-        <StatCard
-          icon={<Trophy />}
-          tint="bg-warning-soft text-warning"
-          label="Best score"
-          value={hasStats && stats ? percentText(stats.best_score) : "—"}
-          sub={hasStats ? "Personal best so far" : "Take a quiz to set a record"}
-          progress={hasStats ? stats?.best_score : undefined}
-          progressTone={hasStats && stats ? scoreTone(stats.best_score) : undefined}
-        />
-        <StatCard
-          icon={<Target />}
-          tint="bg-success-soft text-success"
-          label="Correct answers"
-          value={stats && hasStats ? formatNumber(stats.correct_answers) : "—"}
-          sub={
-            stats && hasStats
-              ? `Out of ${pluralize(stats.questions_answered, "question")}`
-              : "Correct answers across quizzes"
-          }
-          progress={hasStats ? accuracy : undefined}
-          progressTone={hasStats ? scoreTone(accuracy) : undefined}
-        />
-      </section>
+        {/* Quiz Results Card (EXACT Canva Deck 1 Slide 7 Right Pane!) */}
+        <div className="lg:col-span-6 ios-card p-6 flex flex-col justify-between space-y-5">
+          {!latestAttempt ? (
+            <div className="py-16 text-center space-y-2">
+              <p className="text-[16px] font-semibold">Your score ring appears here</p>
+              <p className="text-[13px] text-[var(--text-secondary)]">Complete and submit a quiz to view page-wise accuracy.</p>
+            </div>
+          ) : (
+            <>
+              <div>
+                <p className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-tertiary)]">
+                  Results
+                </p>
+                <h2 className="text-[20px] font-bold tracking-tight">Quiz Results</h2>
 
-      {/* History */}
-      <section className="mt-8" aria-label="Quiz history" aria-busy={loading}>
-        <SectionHeader
-          title="Recent attempts"
-          subtitle={
-            history.length > 0
-              ? `${history.length === 1 ? "1 completed quiz" : `${history.length} completed quizzes`} — review answers or retake a similar set`
-              : "Your completed quizzes will show up here"
-          }
-          action={
-            loading && loadedOnce ? (
-              <span className="inline-flex items-center gap-2 text-[12.5px] font-medium text-accent">
-                <span
-                  className="size-3.5 animate-spin rounded-full border-2 border-accent/30 border-t-accent"
-                  aria-hidden
-                />
-                Refreshing…
-              </span>
-            ) : undefined
-          }
-        />
+                <div className="mt-5 flex flex-col sm:flex-row items-center gap-6">
+                  <ScoreRing pct={latestAttempt.score_pct} />
+                  <div className="space-y-1.5 text-center sm:text-left">
+                    <span
+                      className={cn(
+                        "inline-block rounded-full px-3 py-0.5 text-[12px] font-semibold",
+                        latestAttempt.passed ? "bg-[var(--success)] text-white" : "bg-[var(--warning-soft)] text-[var(--warning)]",
+                      )}
+                    >
+                      {latestAttempt.passed ? "Passed" : "Needs Review"}
+                    </span>
+                    <p className="text-[14px] font-semibold tabular-nums">
+                      {latestAttempt.correct_count} of {latestAttempt.total_count} correct · Pass mark 70%
+                    </p>
+                    <p className="text-[12.5px] text-[var(--text-tertiary)] tabular-nums">
+                      Time taken: {Math.floor(latestAttempt.time_taken_sec / 60)}m {latestAttempt.time_taken_sec % 60}s
+                    </p>
+                  </div>
+                </div>
 
-        {history.length === 0 ? (
-          <div className="rounded-[22px] bg-surface shadow-card dark:border dark:border-white/[0.06]">
-            <EmptyState
-              icon={<GraduationCap />}
-              title="No quizzes yet"
-              description="Generate your first quiz from the PDFs in your library. Pick the PDFs, choose your format, and get instant practice questions with answers explained and cited to the exact page."
-              action={
-                <>
-                  <Link
-                    href="/quiz/create"
-                    className="press inline-flex h-10 items-center gap-2 rounded-full bg-accent px-4 text-[14px] font-semibold text-on-accent shadow-sm transition-colors hover:bg-accent-hover"
-                  >
-                    <Plus className="size-4" strokeWidth={2.6} />
-                    Create your first quiz
-                  </Link>
-                  <Link
-                    href="/library"
-                    className="press inline-flex h-10 items-center gap-2 rounded-full bg-fill px-4 text-[14px] font-semibold text-primary transition-colors hover:bg-fill-strong"
-                  >
-                    Browse library
-                  </Link>
-                </>
-              }
-            />
-          </div>
-        ) : (
-          <div className="space-y-3">
-            {history.map((item) => (
-              <HistoryCard
-                key={item.id}
-                item={item}
-                retaking={retakeId === item.id}
-                onRetake={() => void handleRetake(item)}
-                onDelete={() => setDeleteTarget(item)}
-              />
-            ))}
-            {history.length >= 50 ? (
-              <p className="px-1 pt-1 text-center text-[12px] text-faint">Showing your 50 most recent quizzes.</p>
-            ) : null}
-          </div>
-        )}
-      </section>
+                {/* Accuracy by page horizontal blue bars */}
+                <div className="mt-6 space-y-3">
+                  <h3 className="text-[13.5px] font-bold">Accuracy by page</h3>
+                  {(latestAttempt.page_breakdown || []).map((b) => (
+                    <div key={b.label} className="flex items-center gap-3 text-[12.5px]">
+                      <span className="w-16 shrink-0 text-[var(--text-secondary)]">{b.label}</span>
+                      <div className="h-2 flex-1 overflow-hidden rounded-full bg-[var(--bg-secondary)]">
+                        <div className="h-full rounded-full bg-[var(--accent)]" style={{ width: `${b.accuracy_pct}%` }} />
+                      </div>
+                      <span className="w-10 shrink-0 text-right font-bold tabular-nums">{b.accuracy_pct}%</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
 
-      {/* Delete confirmation */}
-      <ConfirmDialog
-        open={Boolean(deleteTarget)}
-        onClose={() => setDeleteTarget(null)}
-        title="Delete this quiz attempt?"
-        description={
-          <>
-            <span className="font-semibold text-primary">
-              {deleteTarget
-                ? `${deleteTarget.score}/${deleteTarget.total} (${percentText(deleteTarget.percentage)})`
-                : "This attempt"}
-            </span>{" "}
-            will be removed from your quiz history and stats. Your PDFs are not affected.
-          </>
-        }
-        confirmLabel="Delete attempt"
-        tone="danger"
-        onConfirm={handleDelete}
-      />
+              <div className="flex flex-wrap gap-2.5 pt-2">
+                <button
+                  onClick={handleRetakeWrong}
+                  className="ios-btn-primary inline-flex flex-1 items-center justify-center gap-1.5 rounded-full px-4 py-2.5 text-[13px]"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Retake Wrong Questions
+                </button>
+                <button
+                  onClick={async () => {
+                    try {
+                      await createSavedNote({
+                        title: `Quiz Summary — ${latestAttempt.quiz_title}`,
+                        content: `Scored **${latestAttempt.score_pct}%** (${latestAttempt.correct_count}/${latestAttempt.total_count} correct).`,
+                        tags: ["Quiz"],
+                      });
+                      toast("Saved quiz summary to Bookmarks", "success");
+                    } catch (err) {
+                      toast((err as Error).message, "error");
+                    }
+                  }}
+                  className="ios-btn-secondary rounded-full px-4 py-2.5 text-[13px] font-semibold"
+                >
+                  Save Mistakes
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Saved Quizzes Quick Selector */}
+      {quizzes.length > 1 && (
+        <div className="flex items-center gap-2 overflow-x-auto pb-1">
+          {quizzes.map((q) => (
+            <button
+              key={q.id}
+              onClick={() => loadQuiz(q.id)}
+              className={cn(
+                "shrink-0 rounded-full px-3.5 py-1.5 text-[12px] font-semibold border transition",
+                activeQuiz?.id === q.id ? "bg-[var(--accent)] text-white border-transparent" : "bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--separator)]",
+              )}
+            >
+              {q.title} {q.latest_score != null ? `· ${q.latest_score}%` : ""}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
+  );
+}
+
+export default function QuizPage() {
+  return (
+    <Suspense fallback={<div className="p-8 text-[14px] text-[var(--text-tertiary)]">Loading Quiz...</div>}>
+      <QuizInner />
+    </Suspense>
   );
 }

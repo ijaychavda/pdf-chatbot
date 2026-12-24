@@ -22,6 +22,7 @@ from app.models import (
     utcnow,
 )
 from app.schemas import Preferences
+from app.services.access import accessible_documents_clause
 from app.services.limits import increment_usage
 from app.services.llm import LLMError, get_llm
 from app.services.retrieval import RetrievedChunk, retrieve
@@ -90,8 +91,8 @@ def effective_preferences(user: User | None) -> dict[str, Any]:
 
 
 def get_scope_documents(db: Session, user_id: str, conversation: Conversation) -> list[Document]:
-    """Resolve the conversation's active scope to the user's READY documents only."""
-    base = select(Document).where(Document.user_id == user_id, Document.status == "ready")
+    """Resolve the conversation's active scope to the user's accessible READY documents."""
+    base = select(Document).where(Document.status == "ready", accessible_documents_clause(user_id))
     if conversation.scope_mode == "all":
         docs = db.scalars(base.order_by(Document.created_at.asc())).all()
     elif conversation.scope_mode == "collection":
@@ -193,6 +194,11 @@ def build_system_prompt(prefs: dict[str, Any], *, general_mode: bool = False) ->
     return "\n".join(rules)
 
 
+def _sanitize_prompt_value(value: str) -> str:
+    """Keep untrusted text from closing the prompt's XML-style delimiters."""
+    return re.sub(r"(?i)</?\s*(?:context|question|system)\s*>", " ", value or "")
+
+
 def build_provider_messages(
     *,
     prefs: dict[str, Any],
@@ -203,11 +209,13 @@ def build_provider_messages(
 ) -> list[dict[str, str]]:
     context_blocks: list[str] = []
     for num, src in enumerate(sources, start=1):
-        body = src.content.strip()
+        body = _sanitize_prompt_value(src.content.strip())
         if len(body) > 2200:
             body = body[:2200].rstrip() + "…"
+        doc_name = _sanitize_prompt_value(src.document_name)
+        section = _sanitize_prompt_value(src.section_title or "General")
         context_blocks.append(
-            f"[{num}] Document: {src.document_name} | Page: {src.page_number} | Section: {src.section_title or 'General'}\n{body}"
+            f"[{num}] Document: {doc_name} | Page: {src.page_number} | Section: {section}\n{body}"
         )
     context = "\n\n".join(context_blocks) if context_blocks else "(No relevant PDF passages were retrieved.)"
     messages: list[dict[str, str]] = [{"role": "system", "content": build_system_prompt(prefs, general_mode=general_mode)}]
@@ -219,11 +227,11 @@ def build_provider_messages(
             continue
         if len(content) > 1500:
             content = content[:1500].rstrip() + "…"
-        messages.append({"role": msg.role, "content": content})
+        messages.append({"role": msg.role, "content": _sanitize_prompt_value(content)})
     messages.append(
         {
             "role": "user",
-            "content": f"<context>\n{context}\n</context>\n\n<question>\n{question.strip()}\n</question>",
+            "content": f"<context>\n{context}\n</context>\n\n<question>\n{_sanitize_prompt_value(question.strip())}\n</question>",
         }
     )
     return messages
@@ -877,7 +885,7 @@ def stream_rag_response(
                 latency_ms=latency_ms,
                 grounding=grounding,
             )
-            increment_usage(db, user_id, messages=1, output_tokens=count_tokens(emitted), latency_ms=latency_ms)
+            increment_usage(db, user_id, output_tokens=count_tokens(emitted), latency_ms=latency_ms)
             db.commit()
             yield _sse(
                 "done",
@@ -1008,7 +1016,6 @@ def stream_rag_response(
         increment_usage(
             db,
             user_id,
-            messages=1,
             prompt_tokens=prompt_tokens,
             output_tokens=output_tokens,
             latency_ms=latency_ms,

@@ -86,6 +86,16 @@ def promote_user(db: Session, *, email: str, role: str) -> User:
         raise ValueError(f"No user found with email {normalized}.")
     if (user.status or "active") == "deleted":
         raise ValueError("Cannot change the role of a deleted user.")
+    if user.role == "super_admin" and role != "super_admin" and (user.status or "active") == "active":
+        others = db.scalars(
+            select(User.id).where(
+                User.role == "super_admin",
+                User.status == "active",
+                User.id != user.id,
+            )
+        ).all()
+        if not others:
+            raise ValueError("At least one active super admin must remain.")
     user.role = role
     if (user.status or "active") in {"suspended", "pending_verification"} and role in {"admin", "super_admin"}:
         user.status = "active"

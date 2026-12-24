@@ -161,7 +161,7 @@ def delete_collection(
     db.execute(
         update(ConversationModel)
         .where(ConversationModel.user_id == user.id, ConversationModel.collection_id == collection.id)
-        .values(collection_id=None)
+        .values(collection_id=None, scope_mode="all")
     )
     db.delete(collection)
     db.commit()

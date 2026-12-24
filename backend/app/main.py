@@ -29,6 +29,7 @@ from app.api import (
     me,
     mfa,
     public_config,
+    qa,
     saved,
     quiz,
     search,
@@ -37,7 +38,7 @@ from app.api import (
 )
 from app.core.config import get_settings
 from app.core.db import engine, init_db
-from app.core.middleware import SecurityMiddleware
+from app.core.middleware import RuntimeConfigMiddleware, SecurityMiddleware
 from app.core.observability import JsonFormatter, ObservabilityMiddleware, render_prometheus
 from app.core.storage import get_storage
 from app.services.ingestion import ingestion_manager
@@ -62,6 +63,14 @@ def configure_logging(level: str, *, json_logs: bool | None = None) -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
+    try:
+        import anyio
+
+        limiter = anyio.to_thread.current_default_thread_limiter()
+        if limiter.total_tokens < 120:
+            limiter.total_tokens = 120
+    except Exception:
+        pass
     configure_logging(settings.log_level, json_logs=settings.log_json)
     init_db()
     try:
@@ -119,6 +128,7 @@ def create_app() -> FastAPI:
         openapi_url=None if settings.is_production else "/openapi.json",
     )
 
+    app.add_middleware(RuntimeConfigMiddleware)
     app.add_middleware(SecurityMiddleware)
     app.add_middleware(ObservabilityMiddleware)
     app.add_middleware(
@@ -193,6 +203,8 @@ def create_app() -> FastAPI:
         if not current.metrics_enabled:
             raise HTTPException(status_code=404, detail="Metrics are disabled.")
         token = current.metrics_token or ""
+        if not token and current.is_production:
+            raise HTTPException(status_code=404, detail="Metrics are disabled.")
         if token:
             supplied = request.query_params.get("token", "")
             auth = request.headers.get("authorization", "")
@@ -225,6 +237,7 @@ def create_app() -> FastAPI:
     app.include_router(dashboard.router, prefix=prefix)
     app.include_router(conversations.router, prefix=prefix)
     app.include_router(saved.router, prefix=prefix)
+    app.include_router(qa.router, prefix=prefix)
     app.include_router(quiz.router, prefix=prefix)
     app.include_router(admin_users.router, prefix=prefix)
     app.include_router(admin_system.router, prefix=prefix)

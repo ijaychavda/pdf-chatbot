@@ -22,6 +22,7 @@ from app.models import (
 )
 from app.serializers import iso
 from app.services.audit import record_audit
+from app.core.sql_utils import like_pattern
 
 router = APIRouter(prefix="/admin", tags=["admin-platform"])
 
@@ -43,8 +44,8 @@ def admin_list_shares(
 ) -> dict[str, Any]:
     stmt = select(ShareLink, User).join(User, User.id == ShareLink.owner_id)
     if search and search.strip():
-        needle = f"%{search.strip()}%"
-        stmt = stmt.where(or_(User.email.ilike(needle), User.full_name.ilike(needle)))
+        needle = like_pattern(search.strip())
+        stmt = stmt.where(or_(User.email.ilike(needle, escape="\\"), User.full_name.ilike(needle, escape="\\")))
     if resource_type:
         stmt = stmt.where(ShareLink.resource_type == resource_type)
     now = utcnow()
@@ -115,9 +116,9 @@ def admin_list_decks(
 ) -> dict[str, Any]:
     stmt = select(FlashcardDeck, User).join(User, User.id == FlashcardDeck.user_id)
     if search and search.strip():
-        needle = f"%{search.strip()}%"
+        needle = like_pattern(search.strip())
         stmt = stmt.where(
-            or_(FlashcardDeck.title.ilike(needle), User.email.ilike(needle), User.full_name.ilike(needle))
+            or_(FlashcardDeck.title.ilike(needle, escape="\\"), User.email.ilike(needle, escape="\\"), User.full_name.ilike(needle, escape="\\"))
         )
     total = int(db.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
     rows = db.execute(stmt.order_by(FlashcardDeck.updated_at.desc()).limit(limit).offset(offset)).all()
@@ -183,8 +184,8 @@ def admin_list_workspaces(
 ) -> dict[str, Any]:
     stmt = select(Workspace)
     if search and search.strip():
-        needle = f"%{search.strip()}%"
-        stmt = stmt.where(or_(Workspace.name.ilike(needle), Workspace.slug.ilike(needle)))
+        needle = like_pattern(search.strip())
+        stmt = stmt.where(or_(Workspace.name.ilike(needle, escape="\\"), Workspace.slug.ilike(needle, escape="\\")))
     total = int(db.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
     workspaces = list(db.scalars(stmt.order_by(Workspace.created_at.desc()).limit(limit).offset(offset)).all())
     ids = [ws.id for ws in workspaces]

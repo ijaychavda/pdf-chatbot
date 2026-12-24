@@ -29,7 +29,7 @@ def schedule_sm2(
     now = now or utcnow()
     q = max(0, min(5, int(quality)))
     ef = float(ease_factor or 2.5)
-    ef_new = ef + (0.1 - (5 - q) * (0.08 + (5 - q) * 0.02))
+    ef_new = min(3.0, ef + (0.1 - (5 - q) * (0.08 + (5 - q) * 0.02)))
     if ef_new < 1.3:
         ef_new = 1.3
 
@@ -44,6 +44,7 @@ def schedule_sm2(
             interval = 6
         else:
             interval = max(1, int(round(max(1, int(interval_days or 1)) * ef_new)))
+    interval = max(1, min(3650, int(interval)))
     return SM2Result(
         interval_days=int(interval),
         ease_factor=round(ef_new, 4),

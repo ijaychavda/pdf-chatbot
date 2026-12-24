@@ -141,7 +141,7 @@ def _clean_events(events: list[str] | None) -> list[str]:
 
 def _validated_url(url: str) -> str:
     try:
-        return validate_public_url(url)
+        return validate_public_url(url, allow_http=False)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -257,7 +257,7 @@ def test_webhook(
 ) -> dict[str, Any]:
     hook = _get_hook(db, user.id, hook_id)
     try:
-        validate_public_url(hook.url)
+        validate_public_url(hook.url, allow_http=False)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     delivery = deliver_webhook(

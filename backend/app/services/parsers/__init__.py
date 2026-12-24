@@ -65,8 +65,6 @@ def detect_extension(filename: str | None, content_type: str | None = None) -> s
     for candidate, mime in MIME_BY_EXTENSION.items():
         if mime == ctype:
             return candidate
-    if b"%PDF-" in b"":
-        return ".pdf"
     return ext
 
 
@@ -189,7 +187,9 @@ def _safe_zip(data: bytes) -> zipfile.ZipFile:
     except zipfile.BadZipFile as exc:
         raise PdfParseError("This file could not be opened (invalid ZIP container).") from exc
     total = sum(info.file_size for info in zf.infolist())
-    if total > MAX_UNCOMPRESSED_BYTES:
+    # Bound decompression relative to the compressed file as well as an absolute cap.
+    limit = min(MAX_UNCOMPRESSED_BYTES, max(len(data) * 20, 10 * 1024 * 1024))
+    if total > limit or len(zf.infolist()) > 10_000:
         zf.close()
         raise PdfParseError("This document is too large after decompression.")
     return zf
@@ -356,10 +356,16 @@ def parse_file(
     filename: str | None,
     password: str | None = None,
     progress_callback: Callable[[str, int], None] | None = None,
+    max_pages: int | None = None,
 ) -> ParsedDocument:
     ext = extension_of(filename)
     if ext == ".pdf" or (not ext and b"%PDF-" in data[:1024]):
-        return parse_pdf(data, password=password, progress_callback=progress_callback)
+        return parse_pdf(
+            data,
+            password=password,
+            progress_callback=progress_callback,
+            max_pages=max_pages,
+        )
     if ext not in SUPPORTED_EXTENSIONS:
         raise PdfParseError(
             "Unsupported file type. Supported formats: PDF, DOCX, PPTX, TXT, MD, CSV, XLSX."
@@ -402,8 +408,8 @@ def inspect_file(data: bytes, *, filename: str | None) -> dict:
             with _safe_zip(data) as zf:
                 page_count = max(1, len([n for n in zf.namelist() if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", n)]))
         elif ext == ".docx":
-            parsed = _docx_parsed(data)
-            page_count = parsed.page_count
+            # Avoid a full XML parse in the upload request; page count is computed during ingestion.
+            page_count = 1
         else:
             text = _decode_text(data)
             page_count = _estimate_pages(text)

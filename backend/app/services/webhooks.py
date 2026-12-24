@@ -12,13 +12,13 @@ from sqlalchemy.orm import Session
 
 from app.models import Webhook, WebhookDelivery, utcnow
 from app.services.runtime_config import decrypt_secret
-from app.services.url_safety import validate_public_url
+from app.services.url_safety import pin_public_url, validate_public_url
 
 logger = logging.getLogger(__name__)
 
 
 def validate_webhook_url(url: str) -> str:
-    return validate_public_url(url)
+    return validate_public_url(url, allow_http=False)
 
 
 def _signature(secret: str, body: str) -> str:
@@ -41,7 +41,7 @@ def deliver_webhook(db: Session, hook: Webhook, *, event: str, payload: dict, ma
     db.add(delivery)
     db.flush()
     try:
-        validate_public_url(hook.url)
+        target_url, pin_headers, extensions = pin_public_url(hook.url, allow_http=False)
     except ValueError as exc:
         delivery.response_excerpt = f"Blocked URL: {exc}"[:300]
         delivery.status_code = None
@@ -51,15 +51,29 @@ def deliver_webhook(db: Session, hook: Webhook, *, event: str, payload: dict, ma
         "Content-Type": "application/json",
         "X-PDFChat-Event": event,
         "X-PDFChat-Signature": _signature(secret, body),
+        **pin_headers,
     }
     for attempt in range(max_attempts):
         delivery.attempts = attempt + 1
         try:
-            with httpx.Client(timeout=5.0) as client:
-                response = client.post(hook.url, content=body, headers=headers)
-            delivery.status_code = response.status_code
-            delivery.response_excerpt = response.text[:300]
-            delivery.success = 200 <= response.status_code < 300
+            with httpx.Client(timeout=5.0, follow_redirects=False) as client:
+                with client.stream(
+                    "POST",
+                    target_url,
+                    content=body,
+                    headers=headers,
+                    extensions=extensions or None,
+                ) as response:
+                    delivery.status_code = response.status_code
+                    excerpt = bytearray()
+                    for chunk in response.iter_raw():
+                        if not chunk:
+                            continue
+                        excerpt.extend(chunk[: max(0, 300 - len(excerpt))])
+                        if len(excerpt) >= 300:
+                            break
+                    delivery.response_excerpt = excerpt.decode("utf-8", errors="replace")[:300]
+            delivery.success = delivery.status_code is not None and 200 <= delivery.status_code < 300
             if delivery.success:
                 break
         except Exception as exc:

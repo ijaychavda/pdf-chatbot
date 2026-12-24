@@ -34,6 +34,7 @@ from app.serializers import (
     iso,
     message_out,
     saved_out,
+    storage_used_bytes,
 )
 from app.services.audit import record_audit
 from app.services.embeddings import get_embedder
@@ -41,6 +42,7 @@ from app.services.ingestion import PROCESSING_STATUSES, ingestion_manager
 from app.services.limits import increment_usage, resolve_user_limits
 from app.services.parsers import (
     ALLOWED_CONTENT_TYPES,
+    MIME_BY_EXTENSION,
     SUPPORTED_EXTENSIONS,
     extension_of,
     inspect_file,
@@ -48,6 +50,7 @@ from app.services.parsers import (
 )
 from app.services.pdf_parser import PdfError
 from app.services.quiz_generator import build_result
+from app.core.sql_utils import like_pattern
 
 router = APIRouter(prefix="/admin", tags=["admin-content"])
 
@@ -163,13 +166,13 @@ def admin_list_documents(
         .outerjoin(Collection, Collection.id == Document.collection_id)
     )
     if search and search.strip():
-        needle = f"%{search.strip()}%"
+        needle = like_pattern(search.strip())
         stmt = stmt.where(
             or_(
-                Document.title.ilike(needle),
-                Document.original_name.ilike(needle),
-                User.email.ilike(needle),
-                User.full_name.ilike(needle),
+                Document.title.ilike(needle, escape="\\"),
+                Document.original_name.ilike(needle, escape="\\"),
+                User.email.ilike(needle, escape="\\"),
+                User.full_name.ilike(needle, escape="\\"),
             )
         )
     if status_filter and status_filter not in {"all", ""}:
@@ -229,6 +232,9 @@ def admin_upload_document(
 
     limits = resolve_user_limits(db, target)
     items: list[dict[str, Any]] = []
+    settings = get_settings()
+    if len(files) > settings.max_files_per_batch:
+        raise HTTPException(status_code=400, detail=f"Upload at most {settings.max_files_per_batch} files at a time.")
     for upload in files:
         filename = _safe_filename(upload.filename or "document.pdf")
         item: dict[str, Any] = {"filename": filename, "document": None, "error": None}
@@ -245,6 +251,10 @@ def admin_upload_document(
             continue
         if len(data) > limits["max_file_mb"] * 1024 * 1024:
             item["error"] = f"File exceeds {limits['max_file_mb']} MB limit."
+            items.append(item)
+            continue
+        if storage_used_bytes(db, target.id) + len(data) > limits["storage_quota_bytes"]:
+            item["error"] = "Upload would exceed the user's storage quota."
             items.append(item)
             continue
         ext = extension_of(filename)
@@ -411,6 +421,9 @@ def admin_download_document(
     doc = db.get(Document, document_id)
     if doc is None:
         raise HTTPException(status_code=404, detail="Document not found.")
+    owner = db.get(User, doc.user_id)
+    if owner is not None:
+        ensure_can_manage_user(actor, owner)
     storage = get_storage()
     try:
         exists = storage.exists(doc.storage_key)
@@ -443,16 +456,18 @@ def admin_download_document(
             except Exception:
                 pass
 
-    ascii_name = "".join(ch if ch.isalnum() or ch in "._- " else "_" for ch in doc.original_name) or "document"
-    disposition = "attachment" if download else "inline"
     from urllib.parse import quote
 
+    ext = extension_of(doc.original_name) or ".pdf"
+    media_type = MIME_BY_EXTENSION.get(ext, "application/octet-stream")
+    ascii_name = "".join(ch if ch.isalnum() or ch in "._- " else "_" for ch in doc.original_name) or f"document{ext}"
+    disposition = "inline" if (not download and ext == ".pdf") else "attachment"
     headers = {
         "Content-Disposition": f"{disposition}; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(doc.original_name)}",
         "Cache-Control": "private, no-store",
         "X-Content-Type-Options": "nosniff",
     }
-    return StreamingResponse(iter_file(), media_type="application/pdf", headers=headers)
+    return StreamingResponse(iter_file(), media_type=media_type, headers=headers)
 
 
 @router.patch("/documents/{document_id}")
@@ -466,12 +481,17 @@ def admin_update_document(
     doc = db.get(Document, document_id)
     if doc is None:
         raise HTTPException(status_code=404, detail="Document not found.")
+    owner = db.get(User, doc.user_id)
+    if owner is not None:
+        ensure_can_manage_user(actor, owner)
     before = {"title": doc.title, "tags": list(doc.tags or []), "collection_id": doc.collection_id}
     if "title" in payload and payload["title"] is not None:
         title = " ".join(str(payload["title"]).split())
         if title:
             doc.title = title[:300]
     if "tags" in payload and payload["tags"] is not None:
+        if not isinstance(payload["tags"], list):
+            raise HTTPException(status_code=422, detail="tags must be a list of strings.")
         cleaned: list[str] = []
         for raw in payload["tags"]:
             tag = " ".join(str(raw).replace(",", " ").split())[:32]
@@ -526,6 +546,9 @@ def admin_delete_document(
     doc = db.get(Document, document_id)
     if doc is None:
         raise HTTPException(status_code=404, detail="Document not found.")
+    owner = db.get(User, doc.user_id)
+    if owner is not None:
+        ensure_can_manage_user(actor, owner)
     key = doc.storage_key
     _audit(
         db,
@@ -563,13 +586,13 @@ def admin_list_collections(
         .outerjoin(Document, Document.collection_id == Collection.id)
     )
     if search and search.strip():
-        needle = f"%{search.strip()}%"
-        stmt = stmt.where(or_(Collection.name.ilike(needle), User.email.ilike(needle)))
+        needle = like_pattern(search.strip())
+        stmt = stmt.where(or_(Collection.name.ilike(needle, escape="\\"), User.email.ilike(needle, escape="\\")))
     if owner_id:
         stmt = stmt.where(Collection.user_id == owner_id)
     count_stmt = select(func.count()).select_from(
         select(Collection.id).join(User, User.id == Collection.user_id).where(
-            *([or_(Collection.name.ilike(f"%{search.strip()}%"), User.email.ilike(f"%{search.strip()}%"))] if search and search.strip() else []),
+            *([or_(Collection.name.ilike(like_pattern(search.strip()), escape="\\"), User.email.ilike(like_pattern(search.strip()), escape="\\"))] if search and search.strip() else []),
             *([Collection.user_id == owner_id] if owner_id else []),
         ).subquery()
     )
@@ -699,8 +722,15 @@ def admin_delete_collection(
     col = db.get(Collection, collection_id)
     if col is None:
         raise HTTPException(status_code=404, detail="Collection not found.")
+    owner = db.get(User, col.user_id)
+    if owner is not None:
+        ensure_can_manage_user(actor, owner)
     db.execute(update(Document).where(Document.collection_id == col.id).values(collection_id=None))
-    db.execute(update(Conversation).where(Conversation.collection_id == col.id).values(collection_id=None))
+    db.execute(
+        update(Conversation)
+        .where(Conversation.collection_id == col.id)
+        .values(collection_id=None, scope_mode="all")
+    )
     _audit(db, actor, "collection.delete", "collection", col.id, request, before={"name": col.name, "owner_id": col.user_id})
     db.delete(col)
     db.commit()
@@ -741,8 +771,8 @@ def admin_list_conversations(
         .outerjoin(low_sq, low_sq.c.cid == Conversation.id)
     )
     if search and search.strip():
-        needle = f"%{search.strip()}%"
-        stmt = stmt.where(or_(Conversation.title.ilike(needle), User.email.ilike(needle), User.full_name.ilike(needle)))
+        needle = like_pattern(search.strip())
+        stmt = stmt.where(or_(Conversation.title.ilike(needle, escape="\\"), User.email.ilike(needle, escape="\\"), User.full_name.ilike(needle, escape="\\")))
     if owner_id:
         stmt = stmt.where(Conversation.user_id == owner_id)
     if scope_mode:
@@ -876,9 +906,9 @@ def admin_list_saved(
 ) -> dict[str, Any]:
     stmt = select(SavedNote, User).join(User, User.id == SavedNote.user_id)
     if search and search.strip():
-        needle = f"%{search.strip()}%"
+        needle = like_pattern(search.strip())
         stmt = stmt.where(
-            or_(SavedNote.title.ilike(needle), SavedNote.content.ilike(needle), User.email.ilike(needle))
+            or_(SavedNote.title.ilike(needle, escape="\\"), SavedNote.content.ilike(needle, escape="\\"), User.email.ilike(needle, escape="\\"))
         )
     if owner_id:
         stmt = stmt.where(SavedNote.user_id == owner_id)
@@ -900,6 +930,7 @@ def admin_create_saved(
     target = db.get(User, payload.user_id)
     if target is None:
         raise HTTPException(status_code=404, detail="Owner not found.")
+    ensure_can_manage_user(actor, target)
     note = SavedNote(
         user_id=target.id,
         title=(payload.title or "Admin note")[:240],
@@ -927,6 +958,8 @@ def admin_get_saved(
     if note is None:
         raise HTTPException(status_code=404, detail="Saved note not found.")
     owner = db.get(User, note.user_id)
+    if owner is not None:
+        ensure_can_manage_user(actor, owner)
     _audit(db, actor, "saved_note.inspect", "saved_note", note.id, request, after={"owner_id": note.user_id})
     db.commit()
     return {"note": saved_out(note) | {"owner": _owner(owner)}}
@@ -943,6 +976,9 @@ def admin_update_saved(
     note = db.get(SavedNote, note_id)
     if note is None:
         raise HTTPException(status_code=404, detail="Saved note not found.")
+    owner = db.get(User, note.user_id)
+    if owner is not None:
+        ensure_can_manage_user(actor, owner)
     before = {"title": note.title, "content": note.content[:200], "tags": list(note.tags or []), "folder": note.folder}
     fields = payload.model_fields_set
     if "title" in fields and payload.title is not None:
@@ -972,6 +1008,9 @@ def admin_delete_saved(
     note = db.get(SavedNote, note_id)
     if note is None:
         raise HTTPException(status_code=404, detail="Saved note not found.")
+    owner = db.get(User, note.user_id)
+    if owner is not None:
+        ensure_can_manage_user(actor, owner)
     _audit(db, actor, "saved_note.delete", "saved_note", note.id, request, before={"title": note.title, "owner_id": note.user_id})
     db.delete(note)
     db.commit()
@@ -1019,8 +1058,8 @@ def admin_list_quizzes(
 ) -> dict[str, Any]:
     stmt = select(QuizAttempt, User).join(User, User.id == QuizAttempt.user_id)
     if search and search.strip():
-        needle = f"%{search.strip()}%"
-        stmt = stmt.where(or_(QuizAttempt.title.ilike(needle), User.email.ilike(needle)))
+        needle = like_pattern(search.strip())
+        stmt = stmt.where(or_(QuizAttempt.title.ilike(needle, escape="\\"), User.email.ilike(needle, escape="\\")))
     if owner_id:
         stmt = stmt.where(QuizAttempt.user_id == owner_id)
     if status_filter and status_filter not in {"all", ""}:
