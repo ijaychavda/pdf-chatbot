@@ -93,6 +93,33 @@ def test_mfa_totp_replay_is_rejected(client):
     assert replay.status_code == 401
 
 
+def test_firebase_login_creates_and_links_account(client, monkeypatch):
+    import app.services.firebase_auth as firebase_auth
+
+    claims = {
+        "sub": "firebase-uid-1",
+        "email": unique_email("firebaseuser"),
+        "email_verified": True,
+        "name": "Firebase User",
+        "picture": "https://example.com/avatar.png",
+    }
+    monkeypatch.setattr(firebase_auth, "verify_firebase_id_token", lambda token: claims)
+    browser = new_client()
+    res = browser.post("/api/v1/auth/firebase", json={"id_token": "valid-token-with-at-least-twenty-chars"})
+    assert res.status_code == 200, res.text
+
+    # Session cookies were set by the Firebase exchange, so /me works immediately.
+    me = browser.get("/api/v1/me")
+    assert me.status_code == 200
+    assert me.json()["user"]["email"] == claims["email"]
+    assert me.json()["user"]["full_name"] == "Firebase User"
+
+    # Signing in again links to the same account rather than duplicating it.
+    again = browser.post("/api/v1/auth/firebase", json={"id_token": "valid-token-with-at-least-twenty-chars"})
+    assert again.status_code == 200, again.text
+    assert again.json()["user"]["id"] == me.json()["user"]["id"]
+
+
 def test_firebase_auth_scaffold_unconfigured_and_activities(client):
     user = new_client()
     register(user, "firebase")
