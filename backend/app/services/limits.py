@@ -186,11 +186,20 @@ def increment_usage(
     if quizzes:
         values["quizzes_generated"] = UsageDaily.quizzes_generated + quizzes
     if latency_ms is not None:
-        m_eff = max(1, messages)
-        denom = UsageDaily.messages_count + m_eff
-        values["avg_latency_ms"] = (
-            (UsageDaily.avg_latency_ms * UsageDaily.messages_count + float(latency_ms)) / denom
-        )
+        # Chat quota reservation already incremented messages_count, so a call with
+        # messages=0 records latency for the latest message; messages>0 records new ones.
+        if messages:
+            values["avg_latency_ms"] = (
+                UsageDaily.avg_latency_ms * UsageDaily.messages_count + float(latency_ms) * messages
+            ) / (UsageDaily.messages_count + messages)
+        else:
+            from sqlalchemy import case
+
+            prev_count = case((UsageDaily.messages_count > 0, UsageDaily.messages_count - 1), else_=0)
+            denom = case((UsageDaily.messages_count > 0, UsageDaily.messages_count), else_=1)
+            values["avg_latency_ms"] = (
+                UsageDaily.avg_latency_ms * prev_count + float(latency_ms)
+            ) / denom
     if values:
         db.execute(
             sa_update(UsageDaily)
@@ -251,4 +260,18 @@ def enforce_daily_limit(db: Session, user: User, kind: str) -> None:
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail=f"You've reached today's quiz limit ({limit} quizzes). Try again tomorrow.",
         )
+    db.commit()
+
+
+def refund_daily_limit(db: Session, user_id: str, kind: str) -> None:
+    """Return a previously reserved allowance when a request fails preflight validation."""
+    if kind not in {"chat", "quiz"}:
+        return
+    day = today_utc()
+    column = UsageDaily.messages_count if kind == "chat" else UsageDaily.quizzes_generated
+    db.execute(
+        sa_update(UsageDaily)
+        .where(UsageDaily.date == day, UsageDaily.user_id == user_id, column > 0)
+        .values({column.key: column - 1})
+    )
     db.commit()

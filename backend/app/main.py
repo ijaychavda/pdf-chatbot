@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hmac
 import logging
 import shutil
 from contextlib import asynccontextmanager
@@ -210,7 +211,7 @@ def create_app() -> FastAPI:
             auth = request.headers.get("authorization", "")
             if auth.lower().startswith("bearer "):
                 supplied = auth[7:].strip()
-            if supplied != token:
+            if not hmac.compare_digest(supplied, token):
                 raise HTTPException(status_code=403, detail="Invalid metrics token.")
         return PlainTextResponse(render_prometheus(), media_type="text/plain; version=0.0.4")
 

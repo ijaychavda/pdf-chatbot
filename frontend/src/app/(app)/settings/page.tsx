@@ -97,7 +97,7 @@ export default function SettingsPage() {
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     if (pwBusy) return;
-    if (!currentPw) {
+    if (user?.has_password && !currentPw) {
       setPwError("Enter your current password.");
       return;
     }
@@ -306,7 +306,7 @@ export default function SettingsPage() {
               <div className="flex items-center justify-between px-4 py-3.5 text-[14px]">
                 <span className="font-semibold">Sign-in method</span>
                 <span className="text-[var(--text-secondary)]">
-                  {user?.auth_provider === "google" ? "Google OAuth 2.0" : "Email & Password"}
+                  {user?.auth_provider === "google" ? "Google OAuth 2.0" : user?.auth_provider === "firebase" ? "Firebase Auth" : "Email & Password"}
                 </span>
               </div>
             </div>
@@ -337,13 +337,19 @@ export default function SettingsPage() {
               Change Password
             </p>
             <form onSubmit={handleChangePassword} className="ios-card space-y-3 p-4">
-              <input
-                type="password"
-                value={currentPw}
-                onChange={(e) => setCurrentPw(e.target.value)}
-                placeholder="Current password"
-                className="ios-input w-full px-3.5 py-2.5 text-[14px]"
-              />
+              {user?.has_password ? (
+                <input
+                  type="password"
+                  value={currentPw}
+                  onChange={(e) => setCurrentPw(e.target.value)}
+                  placeholder="Current password"
+                  className="ios-input w-full px-3.5 py-2.5 text-[14px]"
+                />
+              ) : (
+                <p className="text-[12.5px] text-[var(--text-secondary)]">
+                  Your account signs in with {user?.auth_provider === "firebase" ? "Firebase" : "Google"}. Set a password to also sign in with email.
+                </p>
+              )}
               <input
                 type="password"
                 value={newPw}

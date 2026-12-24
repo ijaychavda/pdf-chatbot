@@ -23,6 +23,7 @@ from app.models import (
     utcnow,
 )
 from app.serializers import iso
+from app.services.access import accessible_documents_clause
 from app.services.quiz_generator import build_result
 from app.services.sm2 import schedule_sm2
 from app.services.text import truncate
@@ -124,6 +125,15 @@ def _get_card(db: Session, user_id: str, card_id: str) -> Flashcard:
     return card
 
 
+def _get_accessible_doc(db: Session, user_id: str, document_id: str) -> Document:
+    doc = db.scalar(
+        select(Document).where(Document.id == document_id, accessible_documents_clause(user_id))
+    )
+    if doc is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    return doc
+
+
 @router.get("/decks")
 def list_decks(
     db: Session = Depends(get_db), user: User = Depends(get_current_user)
@@ -141,9 +151,7 @@ def create_deck(
     payload: DeckCreate, db: Session = Depends(get_db), user: User = Depends(get_current_user)
 ) -> dict[str, Any]:
     if payload.document_id:
-        doc = db.get(Document, payload.document_id)
-        if doc is None or doc.user_id != user.id:
-            raise HTTPException(status_code=404, detail="Document not found.")
+        _get_accessible_doc(db, user.id, payload.document_id)
     deck = FlashcardDeck(
         user_id=user.id,
         title=payload.title.strip()[:200],
@@ -201,13 +209,11 @@ def generate_cards(
     drafts: list[dict[str, Any]] = []
 
     if payload.source == "document":
-        doc = db.get(Document, payload.source_id)
-        if doc is None or doc.user_id != user.id:
-            raise HTTPException(status_code=404, detail="Document not found.")
+        doc = _get_accessible_doc(db, user.id, payload.source_id)
         chunks = list(
             db.scalars(
                 select(DocumentChunk)
-                .where(DocumentChunk.document_id == doc.id, DocumentChunk.user_id == user.id)
+                .where(DocumentChunk.document_id == doc.id)
                 .order_by(DocumentChunk.chunk_index.asc())
             ).all()
         )
@@ -340,9 +346,7 @@ def create_card(
 ) -> dict[str, Any]:
     deck = _get_deck(db, user.id, deck_id)
     if payload.document_id:
-        doc = db.get(Document, payload.document_id)
-        if doc is None or doc.user_id != user.id:
-            raise HTTPException(status_code=404, detail="Document not found.")
+        _get_accessible_doc(db, user.id, payload.document_id)
     now = utcnow()
     card = Flashcard(
         deck_id=deck.id,

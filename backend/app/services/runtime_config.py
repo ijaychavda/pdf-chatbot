@@ -3,16 +3,22 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import logging
 import os
 import threading
 import time
 from typing import Any
 
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.models import SystemSetting, utcnow
+
+logger = logging.getLogger(__name__)
 
 SECRET_KEYS = {
     "llm_api_key",
@@ -85,7 +91,18 @@ def _original_default(key: str) -> Any:
 
 
 def _derive_key() -> bytes:
+    """Legacy v1 key derivation (kept only to read existing enc:v1 values)."""
     return hashlib.sha256(("pdfchat-secret:" + get_settings().secret_key).encode("utf-8")).digest()
+
+
+def _aead_key() -> bytes:
+    hkdf = HKDF(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=None,
+        info=b"pdfchat-secret-v2",
+    )
+    return hkdf.derive(get_settings().secret_key.encode("utf-8"))
 
 
 def _keystream(nonce: bytes, length: int) -> bytes:
@@ -99,17 +116,23 @@ def _keystream(nonce: bytes, length: int) -> bytes:
 
 
 def encrypt_secret(value: str) -> str:
-    """Encrypt a secret at rest with a stdlib-only authenticated stream cipher."""
+    """Encrypt a secret at rest with AES-256-GCM."""
     raw = (value or "").encode("utf-8")
-    nonce = os.urandom(16)
-    cipher = bytes(b ^ k for b, k in zip(raw, _keystream(nonce, len(raw))))
-    mac = hmac.new(_derive_key(), nonce + cipher, hashlib.sha256).digest()
-    return "enc:v1:" + base64.urlsafe_b64encode(nonce + mac + cipher).decode("ascii")
+    nonce = os.urandom(12)
+    cipher = AESGCM(_aead_key()).encrypt(nonce, raw, b"pdfchat-secret-v2")
+    return "enc:v2:" + base64.urlsafe_b64encode(nonce + cipher).decode("ascii")
 
 
 def decrypt_secret(stored: str | None) -> str:
     if not stored:
         return ""
+    if stored.startswith("enc:v2:"):
+        try:
+            blob = base64.urlsafe_b64decode(stored[len("enc:v2:") :].encode("ascii"))
+            nonce, cipher = blob[:12], blob[12:]
+            return AESGCM(_aead_key()).decrypt(nonce, cipher, b"pdfchat-secret-v2").decode("utf-8")
+        except Exception:
+            return ""
     if not stored.startswith("enc:v1:"):
         return stored
     try:
@@ -168,7 +191,7 @@ def get_effective_settings(db: Session) -> dict[str, Any]:
     try:
         merged.update(_load_overrides(db))
     except Exception:
-        pass
+        logger.exception("Could not load runtime settings overrides; falling back to environment defaults")
     with _cache_lock:
         _cache = merged
         _cache_at = now
@@ -312,12 +335,30 @@ def apply_runtime_overrides(db: Session | None = None) -> bool:
     for key, value in merged.items():
         if key not in DEFAULT_KEYS or value is None:
             continue
-        if hasattr(settings, key) and getattr(settings, key) != value:
+        if not hasattr(settings, key):
+            continue
+        current = getattr(settings, key)
+        try:
+            if isinstance(current, bool):
+                if isinstance(value, str):
+                    value = value.strip().lower() in {"1", "true", "yes", "on"}
+                elif not isinstance(value, bool):
+                    value = bool(value)
+            elif isinstance(current, int):
+                value = int(value)
+            elif isinstance(current, float):
+                value = float(value)
+            elif isinstance(current, str):
+                value = str(value)
+        except (TypeError, ValueError):
+            logger.warning("Ignoring invalid runtime override for %s", key)
+            continue
+        if current != value:
             try:
                 setattr(settings, key, value)
                 changed = True
             except Exception:
-                pass
+                logger.exception("Could not apply runtime override for %s", key)
     if changed:
         try:
             from app.services.embeddings import reset_embedder

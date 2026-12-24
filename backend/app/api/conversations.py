@@ -110,7 +110,7 @@ def _conversation_detail(db: Session, user: User, conv: Conversation) -> dict[st
             .order_by(Message.created_at.asc(), Message.id.asc())
         ).all()
     )
-    available_doc_ids = set(db.scalars(select(Document.id).where(Document.user_id == user.id)).all())
+    available_doc_ids = set(db.scalars(select(Document.id).where(accessible_documents_clause(user.id))).all())
     msg_ids = [m.id for m in msgs]
     saved_map: dict[str, str] = {}
     if msg_ids:
@@ -153,7 +153,7 @@ def _conversation_cards(db: Session, user_id: str, convs: list[Conversation]) ->
     ready_docs = list(
         db.scalars(
             select(Document)
-            .where(Document.user_id == user_id, Document.status == "ready")
+            .where(accessible_documents_clause(user_id), Document.status == "ready")
             .order_by(Document.created_at.asc())
         ).all()
     )
@@ -246,7 +246,7 @@ def list_conversations(
             select(ConversationDocument.conversation_id)
             .join(Document, Document.id == ConversationDocument.document_id)
             .where(
-                Document.user_id == user.id,
+                accessible_documents_clause(user.id),
                 or_(
                     Document.title.ilike(like, escape="\\"),
                     Document.original_name.ilike(like, escape="\\"),
@@ -267,7 +267,7 @@ def list_conversations(
         linked_in_collection = (
             select(ConversationDocument.conversation_id)
             .join(Document, Document.id == ConversationDocument.document_id)
-            .where(Document.user_id == user.id, Document.collection_id == collection_id)
+            .where(accessible_documents_clause(user.id), Document.collection_id == collection_id)
         )
         stmt = stmt.where(
             or_(Conversation.collection_id == collection_id, Conversation.id.in_(linked_in_collection))

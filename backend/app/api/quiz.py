@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import enforce_rate_limit, get_current_user
 from app.core.config import get_settings
 from app.core.db import get_db
+from app.services.access import accessible_documents_clause
 from app.models import Document, DocumentChunk, QuizAttempt, User, utcnow
 from app.schemas import (
     QuizAttemptOut,
@@ -122,6 +123,7 @@ def _attempt_out(attempt: QuizAttempt, config: QuizConfig | None = None) -> Quiz
     public = [public_question(q) for q in questions]
     return QuizAttemptOut(
         quiz_id=attempt.id,
+        title=attempt.title,
         config=cfg,
         questions=public,
         total_questions=len(questions),
@@ -143,7 +145,7 @@ def _resolve_documents(db: Session, user: User, payload: QuizConfig) -> list[Doc
         if raw and raw not in selected_ids:
             selected_ids.append(raw)
 
-    base = select(Document).where(Document.user_id == user.id, Document.status == "ready")
+    base = select(Document).where(accessible_documents_clause(user.id), Document.status == "ready")
 
     if selected_ids:
         docs = list(db.scalars(base.where(Document.id.in_(selected_ids))).all())
@@ -178,10 +180,7 @@ def _load_chunks(
     title_by_id = {d.id: _display_title(d) for d in docs}
     rows = db.execute(
         select(DocumentChunk)
-        .where(
-            DocumentChunk.user_id == user_id,
-            DocumentChunk.document_id.in_(doc_ids),
-        )
+        .where(DocumentChunk.document_id.in_(doc_ids))
         .order_by(DocumentChunk.document_id.asc(), DocumentChunk.chunk_index.asc())
     ).scalars().all()
     by_doc: dict[str, list[DocumentChunk]] = {doc_id: [] for doc_id in doc_ids}
@@ -226,7 +225,6 @@ def generate_quiz_endpoint(
 ) -> QuizAttemptOut:
     """Generate a quiz from the user's indexed PDFs and persist the attempt."""
     enforce_rate_limit(request, "quiz:generate", 30, 3600, suffix=user.id)
-    enforce_daily_limit(db, user, "quiz")
 
     docs = _resolve_documents(db, user, payload)
     chunks, sources = _load_chunks(db, user.id, docs)
@@ -255,6 +253,7 @@ def generate_quiz_endpoint(
             ),
         )
 
+    enforce_daily_limit(db, user, "quiz")
     titles = [s["title"] for s in sources]
     stored_config = payload.model_dump()
     stored_config["source_documents"] = sources
@@ -377,7 +376,6 @@ def generate_weak_areas_quiz(
 ) -> QuizAttemptOut:
     """Build a targeted quiz from topics where recent accuracy is below 70%."""
     enforce_rate_limit(request, "quiz:generate", 30, 3600, suffix=user.id)
-    enforce_daily_limit(db, user, "quiz")
     attempts = list(
         db.scalars(
             select(QuizAttempt)
@@ -403,7 +401,9 @@ def generate_weak_areas_quiz(
     if not weak_topics:
         raise HTTPException(status_code=404, detail="No weak areas found yet — your recent topics are all above 70%.")
     docs = list(
-        db.scalars(select(Document).where(Document.user_id == user.id, Document.status == "ready")).all()
+        db.scalars(
+            select(Document).where(accessible_documents_clause(user.id), Document.status == "ready")
+        ).all()
     )
     chunks_all, sources = _load_chunks(db, user.id, docs)
     weak_terms = [w.lower() for topic in weak_topics for w in topic.replace("/", " ").split() if len(w) > 2]
@@ -419,6 +419,7 @@ def generate_weak_areas_quiz(
     questions = generate_quiz(filtered, question_count=10, difficulty="medium", question_type="mcq")
     if not questions:
         raise HTTPException(status_code=422, detail="Could not build questions for your weak areas.")
+    enforce_daily_limit(db, user, "quiz")
     started = utcnow()
     config = QuizConfig(question_count=max(5, min(10, len(questions))), source_scope="all_pdfs")
     stored_config = config.model_dump()

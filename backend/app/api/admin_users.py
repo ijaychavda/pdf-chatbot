@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import (
     SESSION_EXPIRED_DETAIL,
     client_ip,
+    confirm_admin_credentials,
     device_label,
     enforce_last_super_admin,
     enforce_not_self_lockout,
@@ -35,7 +36,6 @@ from app.core.security import (
     hash_password,
     hash_token,
     set_auth_cookies,
-    verify_password,
 )
 from app.core.storage import get_storage
 from app.models import (
@@ -910,11 +910,7 @@ def delete_admin_user(
     ensure_can_manage_user(actor, target)
     enforce_not_self_lockout(actor, target.id, action="delete")
     enforce_last_super_admin(db, target, new_status="deleted")
-    if not verify_password(payload.password, actor.password_hash):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Password confirmation failed.",
-        )
+    confirm_admin_credentials(actor, payload.password)
     now = utcnow()
     before = _user_snapshot(target)
 
@@ -974,6 +970,7 @@ def bulk_admin_users(
     db: Session = Depends(get_db),
     actor: User = Depends(require_admin),
 ) -> dict[str, Any]:
+    enforce_rate_limit(request, "admin:users:bulk", 60, 3600, suffix=actor.id)
     if payload.action == "change_plan" and payload.plan_tier is None:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -984,6 +981,8 @@ def bulk_admin_users(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="storage_quota_bytes is required for adjust_quota.",
         )
+    if payload.action == "soft_delete":
+        confirm_admin_credentials(actor, payload.password)
     now = utcnow()
     updated: list[str] = []
     skipped: list[dict[str, str]] = []

@@ -1157,14 +1157,29 @@ def short_answer_matches(selected: Any, expected: str) -> bool:
 
 
 def public_question(question: dict[str, Any]) -> dict[str, Any]:
-    """Return the client-safe view of a question (no answers or explanations)."""
-    return {
+    """Return the client view of a question for live practice feedback."""
+    qtype = question.get("question_type", "mcq")
+    data: dict[str, Any] = {
         "id": question.get("id", ""),
         "question": question.get("question", ""),
-        "question_type": question.get("question_type", "mcq"),
+        "question_type": qtype,
         "difficulty": question.get("difficulty", "medium"),
-        "options": question.get("options", {}) if question.get("question_type") == "mcq" else {},
+        "options": question.get("options", {}) if qtype == "mcq" else {},
+        "explanation": question.get("explanation", ""),
+        "source_document": question.get("source_document", ""),
+        "source_page": question.get("source_page", 1),
+        "source_section": question.get("source_section", ""),
+        "topic": question.get("topic"),
     }
+    if qtype == "mcq":
+        data["correct_answer_index"] = int(question.get("correct_answer_index", 0) or 0)
+    elif qtype == "true_false":
+        correct_bool = bool(question.get("correct_answer_bool", False))
+        data["correct_answer_bool"] = correct_bool
+        data["correct_answer_index"] = 0 if correct_bool else 1
+    else:
+        data["answer_text"] = question.get("answer_text", "")
+    return data
 
 
 def _normalize_mcq_choice(selected: Any, options: dict[str, str]) -> str | None:

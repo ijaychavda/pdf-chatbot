@@ -91,19 +91,22 @@ export default function AdminAiPage() {
             <MessageSquareWarning className="h-3.5 w-3.5" /> Feedback triage ({feedback.length})
           </p>
           <div className="max-h-[55vh] divide-y divide-[var(--separator)] overflow-y-auto">
-            {feedback.map((f) => (
+            {feedback.map((f) => {
+              const reviewStatus = String(f.review_status || "open");
+              return (
               <div key={String(f.message_id)} className="space-y-2 px-4 py-3 text-[12.5px]">
-                <p className="font-semibold">{String((f.user as Record<string, unknown>)?.email || "")} · {String(f.status || "open")}</p>
+                <p className="font-semibold">{String((f.user as Record<string, unknown>)?.email || "")} · {reviewStatus}</p>
                 <p className="text-[var(--text-secondary)]">{String(f.content || "")}</p>
                 <div className="flex flex-wrap gap-1.5">
                   {["open", "reviewed", "resolved"].map((status) => (
-                    <button key={status} onClick={() => void feedbackNote(String(f.message_id), status)} className={cn("rounded-full px-2.5 py-1 text-[11px] font-semibold", f.status === status ? "bg-[var(--accent)] text-white" : "bg-[var(--bg-secondary)] text-[var(--text-secondary)]")}>
+                    <button key={status} onClick={() => void feedbackNote(String(f.message_id), status)} className={cn("rounded-full px-2.5 py-1 text-[11px] font-semibold", reviewStatus === status ? "bg-[var(--accent)] text-white" : "bg-[var(--bg-secondary)] text-[var(--text-secondary)]")}>
                       {status}
                     </button>
                   ))}
                 </div>
               </div>
-            ))}
+              );
+            })}
             {feedback.length === 0 ? <p className="px-4 py-8 text-center text-[12.5px] text-[var(--text-tertiary)]">No feedback yet.</p> : null}
           </div>
           <div className="border-t border-[var(--separator)] p-3">

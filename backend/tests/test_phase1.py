@@ -127,6 +127,7 @@ class _FakeGoogleClient:
                 "given_name": "OAuth",
                 "family_name": "Tester",
                 "picture": "https://example.com/avatar.png",
+                "email_verified": True,
             },
         )
 

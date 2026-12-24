@@ -31,6 +31,19 @@ def _validate_parent(db: Session, user_id: str, parent_id: str | None, *, self_i
     parent = db.get(Collection, cleaned)
     if parent is None or parent.user_id != user_id:
         raise HTTPException(status_code=404, detail="Parent collection not found.")
+    if self_id:
+        cursor: str | None = cleaned
+        seen: set[str] = set()
+        while cursor:
+            if cursor == self_id:
+                raise HTTPException(status_code=422, detail="A collection can't be moved under itself.")
+            if cursor in seen:
+                raise HTTPException(status_code=422, detail="That parent collection creates a cycle.")
+            seen.add(cursor)
+            node = db.get(Collection, cursor)
+            if node is None:
+                break
+            cursor = node.parent_id
     return cleaned
 
 

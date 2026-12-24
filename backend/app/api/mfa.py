@@ -17,7 +17,7 @@ from app.services.mfa import (
     generate_totp_secret,
     hash_recovery_codes,
     provisioning_uri,
-    verify_totp,
+    verify_totp_step,
 )
 from app.services.runtime_config import decrypt_secret, encrypt_secret, get_setting
 
@@ -38,6 +38,16 @@ def enforced_mfa_roles() -> set[str]:
     settings = get_settings()
     raw = str(settings.enforce_mfa_roles or "")
     return {role.strip() for role in raw.split(",") if role.strip()}
+
+
+def _verify_and_consume_totp(row: UserMfa, code: str) -> bool:
+    """Verify a TOTP code and reject replays of a previously consumed time step."""
+    step = verify_totp_step(decrypt_secret(row.secret_encrypted), code)
+    if step is None or (row.last_totp_step is not None and step <= row.last_totp_step):
+        return False
+    row.last_totp_step = step
+    row.updated_at = utcnow()
+    return True
 
 
 def mfa_required_for(user: User) -> bool:
@@ -96,6 +106,7 @@ def mfa_setup(
         existing.secret_encrypted = encrypt_secret(secret)
         existing.recovery_codes_hashed = hash_recovery_codes(recovery_codes)
         existing.enabled = False
+        existing.last_totp_step = None
         existing.updated_at = now
     db.commit()
     return {
@@ -113,13 +124,12 @@ def mfa_enable(
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     enforce_rate_limit(request, "mfa:enable", 10, 900, suffix=user.id)
-    row = db.get(UserMfa, user.id)
+    row = db.get(UserMfa, user.id, with_for_update=True)
     if row is None:
         raise HTTPException(status_code=400, detail="Start two-factor setup first.")
     if row.enabled:
         raise HTTPException(status_code=409, detail="Two-factor authentication is already enabled.")
-    secret = decrypt_secret(row.secret_encrypted)
-    if not verify_totp(secret, payload.code):
+    if not _verify_and_consume_totp(row, payload.code):
         raise HTTPException(status_code=400, detail="That authenticator code isn't valid. Try the next one.")
     row.enabled = True
     row.updated_at = utcnow()
@@ -142,7 +152,7 @@ def mfa_disable(
     if payload.password:
         verified = verify_password(payload.password, user.password_hash)
     if not verified and payload.code:
-        verified = verify_totp(decrypt_secret(row.secret_encrypted), payload.code)
+        verified = _verify_and_consume_totp(row, payload.code)
     if not verified and payload.recovery_code:
         matched, _remaining = consume_recovery_code(row.recovery_codes_hashed or [], payload.recovery_code)
         verified = matched
@@ -169,7 +179,7 @@ def regenerate_recovery_codes(
         raise HTTPException(status_code=400, detail="Two-factor authentication is not enabled.")
     verified = bool(payload.password and verify_password(payload.password, user.password_hash))
     if not verified and payload.code:
-        verified = verify_totp(decrypt_secret(row.secret_encrypted), payload.code)
+        verified = _verify_and_consume_totp(row, payload.code)
     if not verified:
         raise HTTPException(status_code=401, detail="Confirm your password or a valid authenticator code.")
     codes = generate_recovery_codes()

@@ -13,6 +13,7 @@ from app.api.deps import get_current_user
 from app.core.db import get_db
 from app.models import Document, DocumentChunk, User, utcnow
 from app.serializers import iso
+from app.services.access import accessible_documents_clause
 from app.services.export import sanitize_csv_cell
 from app.services.retrieval import RetrievedChunk, best_snippet, retrieve
 from app.services.runtime_config import is_feature_enabled
@@ -77,7 +78,7 @@ def build_comparison(db: Session, user: User, payload: CompareRequest) -> dict[s
         raise HTTPException(status_code=422, detail="Choose between 2 and 5 documents to compare.")
     docs = list(
         db.scalars(
-            select(Document).where(Document.user_id == user.id, Document.id.in_(ids))
+            select(Document).where(accessible_documents_clause(user.id), Document.id.in_(ids))
         ).all()
     )
     if len(docs) != len(ids):
@@ -96,7 +97,7 @@ def build_comparison(db: Session, user: User, payload: CompareRequest) -> dict[s
     chunks_by_doc: dict[str, list[DocumentChunk]] = {doc.id: [] for doc in docs}
     for row in db.scalars(
         select(DocumentChunk)
-        .where(DocumentChunk.user_id == user.id, DocumentChunk.document_id.in_(ids))
+        .where(DocumentChunk.document_id.in_(ids))
         .order_by(DocumentChunk.chunk_index.asc())
     ).all():
         chunks_by_doc.setdefault(row.document_id, []).append(row)

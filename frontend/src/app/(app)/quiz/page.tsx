@@ -322,6 +322,11 @@ function QuizInner() {
                       {chosenIdx === currentQ.correct_index ? "Correct!" : "Review source"}
                     </p>
                     <p className="mt-0.5 text-[12.5px] text-[var(--text-secondary)]">{currentQ.explanation}</p>
+                    {currentQ.document_name ? (
+                      <p className="mt-1 text-[11.5px] text-[var(--text-tertiary)]">
+                        Source: {currentQ.document_name}, p.{currentQ.page_number}
+                      </p>
+                    ) : null}
                   </div>
                 )}
               </div>

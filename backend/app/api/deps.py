@@ -11,7 +11,13 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.db import SessionLocal
 from app.core.rate_limit import limiter
-from app.core.security import ACCESS_COOKIE, REFRESH_COOKIE, decode_access_token, hash_token
+from app.core.security import (
+    ACCESS_COOKIE,
+    REFRESH_COOKIE,
+    decode_access_token,
+    hash_token,
+    verify_password,
+)
 from app.models import ADMIN_ROLES, User, UserSession, utcnow
 
 SESSION_EXPIRED_DETAIL = "Your session has expired. Please sign in again."
@@ -391,6 +397,26 @@ def ensure_super_admin_for_role_change(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only a super admin can promote, demote, or create admin accounts.",
+        )
+
+
+def confirm_admin_credentials(actor: User, password: str | None) -> None:
+    """Step-up confirmation for destructive admin actions.
+
+    Password accounts must re-enter their password. Passwordless (OAuth/Firebase)
+    accounts have no password to check, so they must type their account email.
+    """
+    if actor.password_hash:
+        if not password or not verify_password(password, actor.password_hash):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Password confirmation failed.",
+            )
+        return
+    if not password or password.strip().lower() != (actor.email or "").strip().lower():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Type your account email to confirm this action.",
         )
 
 
