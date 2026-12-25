@@ -1,10 +1,12 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Bookmark, Search, Trash2 } from "lucide-react";
+import { Bookmark, Copy, Link2, Search, Share2, Trash2 } from "lucide-react";
 import { useToast } from "@/components/providers";
 import { MessageMarkdown } from "@/components/chat/MessageMarkdown";
 import { EmptyState } from "@/components/ui/primitives";
+import LiquidGlassButton from "@/components/kokonutui/liquid-glass-button";
+import UndoButton from "@/components/kokonutui/undo-button";
 import { createShareLink, deleteSavedNote, listSavedNotes } from "@/lib/backend";
 import type { SavedNote } from "@/lib/types";
 import { formatRelativeTime } from "@/lib/utils";
@@ -61,7 +63,7 @@ export default function SavedPage() {
   return (
     <div className="mx-auto w-full max-w-4xl px-4 py-6 sm:px-6 lg:px-8 space-y-5">
       <div>
-        <h1 className="text-[30px] sm:text-[34px] font-bold tracking-[-0.025em] leading-tight">
+        <h1 className="apple-title text-[34px] sm:text-[44px]">
           Saved Insights
         </h1>
         <p className="mt-0.5 text-[13.5px] text-[var(--text-secondary)]">
@@ -97,20 +99,38 @@ export default function SavedPage() {
                   <p className="text-[12px] text-[var(--text-tertiary)]">{formatRelativeTime(n.created_at)}</p>
                 </div>
                 <div className="flex items-center gap-1.5">
-                  <button
-                    onClick={() => void handleShare(n.id)}
-                    className="rounded-lg px-2 py-1.5 text-[12px] font-semibold text-[var(--accent)] hover:bg-[var(--accent-soft)]"
-                    title="Share note"
-                  >
-                    Share
-                  </button>
-                  <button
-                    onClick={() => handleDelete(n.id)}
-                    className="rounded-lg p-1.5 text-[var(--text-tertiary)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
-                    title="Remove bookmark"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
+                  <LiquidGlassButton
+                    label="Share"
+                    icon={Share2}
+                    align="end"
+                    menuWidth={210}
+                    actions={[
+                      { id: "link", label: "Create share link", icon: Link2, done: "Copied" },
+                      { id: "copy", label: "Copy answer", icon: Copy, done: "Copied" },
+                    ]}
+                    onSelect={(id) => {
+                      if (id === "link") {
+                        void handleShare(n.id);
+                      } else {
+                        void navigator.clipboard
+                          .writeText(n.content)
+                          .then(() => toast("Copied answer", "success"))
+                          .catch(() => toast("Could not copy answer", "error"));
+                      }
+                    }}
+                  />
+                  <UndoButton
+                    label="Remove"
+                    doneLabel="Removed"
+                    icon={Trash2}
+                    duration={4000}
+                    pauseOnHover={false}
+                    resetAfter={1200}
+                    onCommit={() => {
+                      void handleDelete(n.id);
+                    }}
+                    className="h-8 border-[var(--separator)] bg-transparent text-[12px] text-[var(--text-tertiary)]"
+                  />
                 </div>
               </div>
               <MessageMarkdown content={n.content} />

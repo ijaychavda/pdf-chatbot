@@ -61,7 +61,7 @@ export default function NewChatLauncherPage() {
         <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)]">
           <Sparkles className="h-6 w-6" />
         </div>
-        <h1 className="text-[28px] sm:text-[32px] font-bold tracking-[-0.025em]">
+        <h1 className="apple-title text-[32px] sm:text-[40px]">
           Start a Multi-PDF Chat
         </h1>
         <p className="mt-1 text-[14px] text-[var(--text-secondary)]">

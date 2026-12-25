@@ -19,7 +19,12 @@ export function setSessionExpiredHandler(handler: (() => void) | null) {
   sessionExpiredHandler = handler;
 }
 
+export function setForbiddenHandler(handler: (() => void) | null) {
+  forbiddenHandler = handler;
+}
+
 let sessionExpiredHandler: (() => void) | null = null;
+let forbiddenHandler: (() => void) | null = null;
 let refreshPromise: Promise<boolean> | null = null;
 
 export async function tryRefreshSession(): Promise<boolean> {
@@ -110,6 +115,9 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}, retried 
     const refreshed = await tryRefreshSession();
     if (refreshed) return apiFetch<T>(path, init, true);
     sessionExpiredHandler?.();
+  }
+  if (res.status === 403 && path.startsWith(`${API_BASE}/admin/`)) {
+    forbiddenHandler?.();
   }
 
   if (!res.ok) throw await errorFromResponse(res);

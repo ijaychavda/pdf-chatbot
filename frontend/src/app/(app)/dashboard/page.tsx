@@ -13,7 +13,7 @@ import type { DashboardSummary } from "@/lib/types";
 import { formatRelativeTime, getGreeting } from "@/lib/utils";
 
 export default function DashboardPage() {
-  const { user } = useAuth();
+  const { user, system } = useAuth();
   const { toast } = useToast();
   const router = useRouter();
   const [data, setData] = useState<DashboardSummary | null>(null);
@@ -51,21 +51,22 @@ export default function DashboardPage() {
 
   return (
     <div className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-7 lg:px-8 space-y-6">
-      {/* Large Title Header (matches Canva Deck 1 Slide 3) */}
-      <div className="flex flex-wrap items-end justify-between gap-3">
+      {/* Large Title Header */}
+      <div className="flex flex-wrap items-end justify-between gap-5 pt-2">
         <div>
-          <h1 className="text-[32px] sm:text-[36px] font-bold tracking-[-0.03em] leading-tight">
+          <p className="apple-eyebrow">Your library</p>
+          <h1 className="apple-title mt-2 text-[38px] sm:text-[54px]">
             {getGreeting()}, {firstName}
           </h1>
-          <p className="mt-0.5 text-[14px] text-[var(--text-secondary)]">
+          <p className="mt-2 max-w-lg text-[15px] text-[var(--text-secondary)]">
             Here&apos;s what&apos;s ready in your library today.
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Link href="/qa" className="ios-btn-secondary rounded-full px-4 py-2 text-[13px] font-semibold">
+          <Link href="/qa" className="ios-btn-secondary px-4 py-2 text-[13px] font-medium">
             All Q&amp;A
           </Link>
-          <Link href="/quiz" className="ios-btn-primary rounded-full px-4 py-2 text-[13px] shadow-[0_4px_12px_rgba(0,122,255,0.22)]">
+          <Link href="/quiz" className="ios-btn-primary px-4 py-2 text-[13px]">
             Take Quiz
           </Link>
         </div>
@@ -74,6 +75,7 @@ export default function DashboardPage() {
       {/* Quick Multi-PDF Upload Bar */}
       <MultiPdfDropzone
         collections={data?.collections || []}
+        maxFileSizeMb={system?.max_upload_mb || 50}
         onUploaded={() => load()}
         compact
       />
@@ -85,42 +87,42 @@ export default function DashboardPage() {
         </div>
       ) : data && (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="ios-card p-5">
-            <p className="text-[12.5px] font-medium text-[var(--text-secondary)]">PDFs in library</p>
-            <p className="mt-2 text-[32px] font-bold tracking-tight tabular-nums leading-none">
+          <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ ease: [0.23, 1, 0.32, 1], duration: 0.5 }} className="ios-card apple-card-hover p-5">
+            <p className="apple-eyebrow text-[10px]">PDFs in library</p>
+            <p className="mt-2.5 text-[38px] font-semibold tracking-[-0.05em] tabular-nums leading-none">
               {data.stats.total_docs}
             </p>
-            <p className="mt-2.5 text-[12px] font-semibold text-[var(--success)]">
+            <p className="mt-3 text-[12px] font-medium text-[var(--success)]">
               {data.stats.ready_docs} ready for RAG
             </p>
           </motion.div>
 
-          <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.04 }} className="ios-card p-5">
-            <p className="text-[12.5px] font-medium text-[var(--text-secondary)]">Pages indexed</p>
-            <p className="mt-2 text-[32px] font-bold tracking-tight tabular-nums leading-none">
+          <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.05, ease: [0.23, 1, 0.32, 1], duration: 0.5 }} className="ios-card apple-card-hover p-5">
+            <p className="apple-eyebrow text-[10px]">Pages indexed</p>
+            <p className="mt-2.5 text-[38px] font-semibold tracking-[-0.05em] tabular-nums leading-none">
               {data.stats.total_pages.toLocaleString()}
             </p>
-            <p className="mt-2.5 text-[12px] text-[var(--text-tertiary)] tabular-nums">
+            <p className="mt-3 text-[12px] text-[var(--text-tertiary)] tabular-nums">
               {data.stats.total_chunks} searchable chunks
             </p>
           </motion.div>
 
-          <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.08 }} className="ios-card p-5">
-            <p className="text-[12.5px] font-medium text-[var(--text-secondary)]">Q&amp;A sets</p>
-            <p className="mt-2 text-[32px] font-bold tracking-tight tabular-nums leading-none">
+          <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1, ease: [0.23, 1, 0.32, 1], duration: 0.5 }} className="ios-card apple-card-hover p-5">
+            <p className="apple-eyebrow text-[10px]">Q&amp;A sets</p>
+            <p className="mt-2.5 text-[38px] font-semibold tracking-[-0.05em] tabular-nums leading-none">
               {data.stats.total_qa_sets ?? 0}
             </p>
-            <p className="mt-2.5 text-[12px] text-[var(--text-tertiary)]">
+            <p className="mt-3 text-[12px] text-[var(--text-tertiary)]">
               Extracted from PDFs
             </p>
           </motion.div>
 
-          <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.12 }} className="ios-card p-5">
-            <p className="text-[12.5px] font-medium text-[var(--text-secondary)]">Avg quiz score</p>
-            <p className="mt-2 text-[32px] font-bold tracking-tight tabular-nums leading-none">
+          <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.15, ease: [0.23, 1, 0.32, 1], duration: 0.5 }} className="ios-card apple-card-hover p-5">
+            <p className="apple-eyebrow text-[10px]">Avg quiz score</p>
+            <p className="mt-2.5 text-[38px] font-semibold tracking-[-0.05em] tabular-nums leading-none">
               {data.stats.total_quiz_attempts ? `${data.stats.avg_quiz_score ?? 0}%` : "—"}
             </p>
-            <p className="mt-2.5 text-[12px] font-semibold text-[var(--success)] tabular-nums">
+            <p className="mt-3 text-[12px] font-medium text-[var(--success)] tabular-nums">
               {data.stats.total_quiz_attempts ?? 0} attempt{(data.stats.total_quiz_attempts ?? 0) === 1 ? "" : "s"} logged
             </p>
           </motion.div>
@@ -150,7 +152,7 @@ export default function DashboardPage() {
                   key={doc.id}
                   onClick={() => startChatWithDocs([doc.id], doc.title)}
                   disabled={doc.status !== "ready"}
-                  className="ios-card flex items-start gap-3.5 p-4 text-left hover:border-[var(--accent)]/45 transition disabled:opacity-55"
+                  className="ios-card apple-card-hover flex items-start gap-3.5 p-4 text-left disabled:opacity-55"
                 >
                   <div className="flex h-12 w-10 shrink-0 flex-col items-center justify-center rounded-xl bg-[var(--bg-secondary)] border border-[var(--separator)]">
                     <div className="space-y-1 w-6">

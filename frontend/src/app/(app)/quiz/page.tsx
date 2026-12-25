@@ -153,6 +153,30 @@ function QuizInner() {
     try {
       const res = await submitQuiz(activeQuiz.id, answers, activeQuiz);
       setLatestAttempt(res.attempt);
+      setActiveQuiz((prev) =>
+        prev
+          ? {
+              ...prev,
+              status: "completed",
+              latest_score: res.attempt.score_pct,
+              latest_passed: res.attempt.passed,
+              attempt_count: (prev.attempt_count || 0) + 1,
+            }
+          : prev,
+      );
+      setQuizzes((prev) =>
+        prev.map((quiz) =>
+          quiz.id === activeQuiz.id
+            ? {
+                ...quiz,
+                status: "completed",
+                latest_score: res.attempt.score_pct,
+                latest_passed: res.attempt.passed,
+                attempt_count: (quiz.attempt_count || 0) + 1,
+              }
+            : quiz,
+        ),
+      );
       toast(`Scored ${res.attempt.score_pct}%!`, res.attempt.passed ? "success" : "info");
     } catch (err) {
       toast((err as Error).message, "error");
@@ -187,7 +211,7 @@ function QuizInner() {
     <div className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-7 lg:px-8 space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-[32px] sm:text-[36px] font-bold tracking-[-0.03em] leading-tight">
+          <h1 className="apple-title text-[34px] sm:text-[44px]">
             Interactive Quiz &amp; Results
           </h1>
           <p className="mt-0.5 text-[14px] text-[var(--text-secondary)]">

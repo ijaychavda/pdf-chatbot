@@ -3,7 +3,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { AlertCircle, CheckCircle2, Info, X } from "lucide-react";
-import { ApiError, apiFetch, setSessionExpiredHandler } from "@/lib/api";
+import { ApiError, apiFetch, setForbiddenHandler, setSessionExpiredHandler } from "@/lib/api";
 import { getMe, getSystemInfo, normalizePreferences } from "@/lib/backend";
 import type { SystemInfo, User } from "@/lib/types";
 
@@ -148,8 +148,14 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
     setSessionExpiredHandler(() => {
       setUser(null);
     });
+    setForbiddenHandler(() => {
+      void refreshUser();
+    });
     refreshUser();
-    return () => setSessionExpiredHandler(null);
+    return () => {
+      setSessionExpiredHandler(null);
+      setForbiddenHandler(null);
+    };
   }, [refreshUser]);
 
   const logout = useCallback(async () => {

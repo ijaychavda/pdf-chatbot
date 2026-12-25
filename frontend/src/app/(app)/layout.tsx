@@ -4,7 +4,7 @@ import React, { useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/components/providers";
 import { AppShell } from "@/components/layout/AppShell";
-import { BrandMark } from "@/components/ui/primitives";
+import Loader from "@/components/kokonutui/loader";
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
@@ -18,11 +18,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
   if (loading || !user) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[var(--bg-canvas)]">
-        <div className="flex flex-col items-center gap-3">
-          <BrandMark size={46} />
-          <p className="text-[13.5px] font-medium text-[var(--text-secondary)]">Loading workspace...</p>
-        </div>
+      <div className="apple-canvas flex min-h-screen items-center justify-center">
+        <Loader
+          size="md"
+          title="Opening your workspace"
+          subtitle="Restoring your library, chats, and study tools"
+        />
       </div>
     );
   }

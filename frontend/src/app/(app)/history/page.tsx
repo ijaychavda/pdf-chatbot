@@ -118,7 +118,7 @@ export default function HistoryPage() {
   return (
     <div className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-7 lg:px-8 space-y-5">
       <div>
-        <h1 className="text-[32px] sm:text-[36px] font-bold tracking-[-0.03em] leading-tight">
+        <h1 className="apple-title text-[34px] sm:text-[44px]">
           Unified History &amp; Saved
         </h1>
         <p className="mt-0.5 text-[14px] text-[var(--text-secondary)]">

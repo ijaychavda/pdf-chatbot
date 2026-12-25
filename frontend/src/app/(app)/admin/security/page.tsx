@@ -1,12 +1,15 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { useToast } from "@/components/providers";
+import { useAuth, useToast } from "@/components/providers";
+import { canRevokeAdminSessions } from "@/lib/permissions";
 import { listAdminAuditLogs, listAdminSessions, revokeAdminSession } from "@/lib/backend";
 import { formatRelativeTime } from "@/lib/utils";
 
 export default function AdminSecurityPage() {
   const { toast } = useToast();
+  const { user } = useAuth();
+  const canRevoke = canRevokeAdminSessions(user?.role);
   const [logs, setLogs] = useState<Array<Record<string, unknown>>>([]);
   const [sessions, setSessions] = useState<Array<Record<string, unknown>>>([]);
   const [search, setSearch] = useState("");
@@ -43,7 +46,11 @@ export default function AdminSecurityPage() {
                   <p className="truncate font-semibold">{String(s.user_email || "")}</p>
                   <p className="truncate text-[11px] text-[var(--text-tertiary)]">{String(s.device_label || "")} · {String(s.ip_address || "")}</p>
                 </div>
-                <button onClick={async () => { try { await revokeAdminSession(String(s.id)); await load(); toast("Session revoked", "info"); } catch (err) { toast((err as Error).message, "error"); } }} className="text-[11.5px] font-semibold text-[var(--danger)]">Revoke</button>
+                {canRevoke ? (
+                  <button onClick={async () => { try { await revokeAdminSession(String(s.id)); await load(); toast("Session revoked", "info"); } catch (err) { toast((err as Error).message, "error"); } }} className="text-[11.5px] font-semibold text-[var(--danger)]">Revoke</button>
+                ) : (
+                  <span className="text-[11px] text-[var(--text-tertiary)]">View only</span>
+                )}
               </div>
             ))}
           </div>

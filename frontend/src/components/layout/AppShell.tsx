@@ -18,22 +18,22 @@ import {
   HelpCircle,
   Home,
   Layers,
-  LogOut,
   MessageSquarePlus,
   MessageSquareText,
-  Moon,
   Plus,
   Search,
   Settings,
   Shield,
-  Sun,
   Users,
   X,
 } from "lucide-react";
 import { useAuth, useTheme, useToast } from "@/components/providers";
 import { BrandMark } from "@/components/ui/primitives";
+import CommandButton from "@/components/kokonutui/command-button";
+import ProfileDropdown from "@/components/kokonutui/profile-dropdown";
 import { createConversation, listActivities, listCollections, listConversations, listDocuments } from "@/lib/backend";
 import type { ActivityItem, Collection, ConversationSummary, PdfDocument } from "@/lib/types";
+import { canAccessAdminPath } from "@/lib/permissions";
 import { cn, formatRelativeTime, getInitials } from "@/lib/utils";
 
 const USER_NAV = [
@@ -76,7 +76,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const { user, logout } = useAuth();
-  const { resolvedTheme, setTheme } = useTheme();
+  const { theme, setTheme } = useTheme();
   const { toast } = useToast();
 
   const [collections, setCollections] = useState<Collection[]>([]);
@@ -127,10 +127,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        setCmdOpen((v) => !v);
-      } else if (e.key === "Escape") {
+      if (e.key === "Escape") {
         setCmdOpen(false);
         setShowNotif(false);
       }
@@ -185,48 +182,42 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const isChatRoom = /^\/chat\/[^/]+/.test(pathname);
 
   return (
-    <div className="flex h-screen w-full overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      {/* Desktop Apple Translucent Sidebar (matches Canva Deck 1 Slide 3 & Deck 2 Slide 1) */}
-      <aside className="hidden lg:flex w-[244px] shrink-0 flex-col border-r border-[var(--separator)] ios-glass px-3 py-4">
-        {/* Subtle macOS window dots accent */}
-        <div className="mb-3 flex items-center justify-between px-2">
-          <div className="flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-full bg-[#FF5F57]" />
-            <span className="h-2.5 w-2.5 rounded-full bg-[#FEBC2E]" />
-            <span className="h-2.5 w-2.5 rounded-full bg-[#28C840]" />
-          </div>
+    <div className="apple-canvas flex h-screen w-full overflow-hidden text-[var(--text-primary)]">
+      {/* Floating liquid-glass sidebar */}
+      <aside className="ios-glass m-3 mr-0 hidden w-[268px] shrink-0 flex-col rounded-[28px] px-3 py-4 shadow-[var(--shadow-card)] lg:flex">
+        <div className="mb-4 flex items-center justify-between px-2">
+          <Link href="/dashboard" className="flex items-center gap-2.5">
+            <BrandMark size={34} />
+            <div className="min-w-0">
+              <p className="truncate text-[14.5px] font-semibold tracking-[-0.02em] leading-tight">PDF Chatbot</p>
+              <p className="apple-eyebrow text-[9.5px]">
+                {inAdminArea ? "Admin Console" : "Private RAG workspace"}
+              </p>
+            </div>
+          </Link>
           {isAdmin && (
             <Link
               href={inAdminArea ? "/dashboard" : "/admin"}
-              className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent)] hover:bg-[var(--accent)] hover:text-white transition"
+              className="rounded-full border border-[var(--separator)] bg-[var(--bg-surface)]/70 px-2 py-1 text-[10px] font-semibold text-[var(--text-secondary)] transition hover:text-[var(--accent)]"
             >
-              {inAdminArea ? "User View" : "Admin"}
+              {inAdminArea ? "App" : "Admin"}
             </Link>
           )}
         </div>
 
-        <Link href="/dashboard" className="flex items-center gap-2.5 px-2 py-1">
-          <BrandMark size={32} />
-          <div className="min-w-0">
-            <p className="truncate text-[14.5px] font-bold tracking-tight leading-tight">PDF Chatbot</p>
-            <p className="text-[10.5px] font-medium text-[var(--text-tertiary)]">
-              {inAdminArea ? "Admin Console" : "Apple HIG · RAG"}
-            </p>
-          </div>
-        </Link>
-
-        <button
+        <CommandButton
+          shortcut="mod+k"
+          global
           onClick={() => setCmdOpen(true)}
-          className="mt-3.5 flex w-full items-center gap-2 rounded-[11px] bg-[var(--bg-secondary)] px-2.5 py-1.5 text-[12.5px] text-[var(--text-tertiary)] border border-[var(--separator)] hover:text-[var(--text-secondary)] transition"
+          className="h-10 w-full justify-between rounded-2xl border-[var(--separator)] bg-[var(--bg-secondary)]/60 px-3 text-[12.5px] font-medium text-[var(--text-secondary)] shadow-none hover:border-[var(--separator)] hover:bg-[var(--bg-surface)]"
         >
-          <Search className="h-3.5 w-3.5" />
-          <span className="flex-1 text-left">Search...</span>
-          <kbd className="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-semibold border border-[var(--separator)]">
-            ⌘K
-          </kbd>
-        </button>
+          <span className="flex items-center gap-2">
+            <Search className="h-3.5 w-3.5" />
+            Search workspace
+          </span>
+        </CommandButton>
 
-        <nav className="mt-4 flex-1 overflow-y-auto space-y-0.5">
+        <nav className="mt-5 flex-1 overflow-y-auto space-y-0.5 pr-0.5">
           {!inAdminArea ? (
             <>
               {USER_NAV.map((item) => {
@@ -240,10 +231,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     key={item.href}
                     href={item.href}
                     className={cn(
-                      "flex items-center gap-2.5 rounded-[11px] px-2.5 py-2 text-[13.5px] font-medium transition-colors",
+                      "flex items-center gap-2.5 rounded-[14px] px-3 py-2.5 text-[13.5px] font-medium transition-all duration-200",
                       active
-                        ? "bg-[var(--accent)] text-white shadow-[0_3px_10px_rgba(0,122,255,0.25)] font-semibold"
-                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-secondary)] hover:text-[var(--text-primary)]",
+                        ? "border border-[var(--separator)] bg-[var(--bg-surface)] text-[var(--text-primary)] font-semibold shadow-[0_2px_10px_rgba(0,0,0,0.05)] [&_svg]:text-[var(--accent)]"
+                        : "border border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-secondary)]/65 hover:text-[var(--text-primary)] [&_svg]:text-[var(--text-tertiary)]",
                     )}
                   >
                     <Icon className="h-[16px] w-[16px] stroke-[2.1]" />
@@ -253,9 +244,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               })}
 
               {collections.length > 0 && (
-                <div className="pt-4">
-                  <div className="flex items-center justify-between px-2.5 pb-1">
-                    <p className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-tertiary)]">
+                <div className="pt-5">
+                  <div className="flex items-center justify-between px-3 pb-1">
+                    <p className="apple-eyebrow text-[9.5px]">
                       Collections
                     </p>
                     <Link href="/library?newCollection=1" className="text-[var(--text-tertiary)] hover:text-[var(--accent)]" title="New collection">
@@ -266,9 +257,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     <Link
                       key={c.id}
                       href={`/library?collection=${c.id}`}
-                      className="flex items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-secondary)] hover:text-[var(--text-primary)] transition"
+                      className="flex items-center gap-2.5 rounded-[12px] px-3 py-2 text-[13px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-secondary)]/65 hover:text-[var(--text-primary)]"
                     >
-                      <span className="h-2.5 w-2.5 rounded-full shrink-0" style={{ backgroundColor: c.color }} />
+                      <span className="h-2 w-2 rounded-full shrink-0" style={{ backgroundColor: c.color }} />
                       <span className="flex-1 truncate">{c.name}</span>
                       <span className="tabular-nums text-[11px] text-[var(--text-tertiary)]">{c.doc_count}</span>
                     </Link>
@@ -277,13 +268,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               )}
 
               {isAdmin && (
-                <div className="pt-4">
-                  <p className="px-2.5 pb-1 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-tertiary)]">
+                <div className="pt-5">
+                  <p className="apple-eyebrow px-3 pb-1 text-[9.5px]">
                     Admin Console
                   </p>
                   <Link
                     href="/admin"
-                    className="flex items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-[13px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-secondary)] hover:text-[var(--text-primary)]"
+                    className="flex items-center gap-2.5 rounded-[12px] px-3 py-2 text-[13px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-secondary)]/65 hover:text-[var(--text-primary)]"
                   >
                     <Shield className="h-4 w-4 text-[var(--indigo)]" />
                     Open Admin Panel
@@ -293,10 +284,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </>
           ) : (
             <>
-              <p className="px-2.5 pb-1 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-tertiary)]">
+              <p className="apple-eyebrow px-3 pb-1 text-[9.5px]">
                 Admin Console
               </p>
-              {ADMIN_NAV.map((item) => {
+              {ADMIN_NAV.filter((item) => canAccessAdminPath(user?.role, item.href)).map((item) => {
                 const Icon = item.icon;
                 const active = item.exact ? pathname === item.href : pathname.startsWith(item.href);
                 return (
@@ -304,10 +295,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     key={item.href}
                     href={item.href}
                     className={cn(
-                      "flex items-center gap-2.5 rounded-[11px] px-2.5 py-2 text-[13.5px] font-medium transition-colors",
+                      "flex items-center gap-2.5 rounded-[14px] px-3 py-2.5 text-[13.5px] font-medium transition-all duration-200",
                       active
-                        ? "bg-[var(--accent)] text-white shadow-[0_3px_10px_rgba(0,122,255,0.25)] font-semibold"
-                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-secondary)] hover:text-[var(--text-primary)]",
+                        ? "border border-[var(--separator)] bg-[var(--bg-surface)] text-[var(--text-primary)] font-semibold shadow-[0_2px_10px_rgba(0,0,0,0.05)] [&_svg]:text-[var(--accent)]"
+                        : "border border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-secondary)]/65 hover:text-[var(--text-primary)] [&_svg]:text-[var(--text-tertiary)]",
                     )}
                   >
                     <Icon className="h-[16px] w-[16px] stroke-[2.1]" />
@@ -317,12 +308,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               })}
 
               <div className="pt-5">
-                <p className="px-2.5 pb-1 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-tertiary)]">
+                <p className="apple-eyebrow px-3 pb-1 text-[9.5px]">
                   Switch App
                 </p>
                 <Link
                   href="/dashboard"
-                  className="flex items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-[13px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-secondary)]"
+                  className="flex items-center gap-2.5 rounded-[12px] px-3 py-2 text-[13px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-secondary)]/65 hover:text-[var(--text-primary)]"
                 >
                   <Home className="h-4 w-4" />
                   Back to User App
@@ -332,68 +323,82 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           )}
         </nav>
 
-        <div className="mt-2.5 space-y-1.5 border-t border-[var(--separator)] pt-2.5">
-          <div className="flex items-center justify-between px-1">
-            <button
-              onClick={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}
-              className="flex items-center gap-1.5 rounded-[10px] px-2 py-1.5 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-secondary)]"
-              aria-label="Toggle theme"
-            >
-              {resolvedTheme === "dark" ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-              {resolvedTheme === "dark" ? "Light" : "Dark"}
-            </button>
-            <button
-              onClick={() => setShowNotif((v) => !v)}
-              className="relative flex h-8 w-8 items-center justify-center rounded-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-secondary)]"
-              title="Activity"
-              aria-label="Notifications"
-            >
+        <div className="mt-2 border-t border-[var(--separator)] pt-3">
+          <button
+            onClick={() => setShowNotif((v) => !v)}
+            className="flex w-full items-center gap-2.5 rounded-[12px] px-3 py-2 text-[12.5px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-secondary)]/65 hover:text-[var(--text-primary)]"
+            title="Activity"
+            aria-label="Notifications"
+          >
+            <span className="relative flex h-4 w-4 items-center justify-center">
               <Bell className="h-4 w-4" />
               {unreadCount > 0 && (
-                <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-[var(--danger)] ring-2 ring-[var(--bg-surface)]" />
+                <span className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-[var(--danger)]" />
               )}
-            </button>
-          </div>
-
-          {user && (
-            <div className="flex items-center gap-2.5 rounded-[13px] bg-[var(--bg-secondary)]/85 px-2.5 py-2">
-              {user.avatar_url ? (
-                <img src={user.avatar_url} alt={user.full_name} className="h-8 w-8 rounded-full object-cover" />
-              ) : (
-                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#007AFF] to-[#5856D6] text-[11.5px] font-bold text-white">
-                  {getInitials(user.full_name)}
-                </div>
-              )}
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-[12.5px] font-semibold leading-tight">{user.full_name}</p>
-                <p className="truncate text-[10.5px] text-[var(--text-tertiary)]">{user.email}</p>
-              </div>
-              <button
-                onClick={handleLogout}
-                className="rounded-lg p-1 text-[var(--text-tertiary)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
-                title="Sign out"
-                aria-label="Sign out"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          )}
+            </span>
+            Activity
+            {unreadCount > 0 && (
+              <span className="ml-auto rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10.5px] font-semibold tabular-nums text-[var(--accent)]">
+                {unreadCount}
+              </span>
+            )}
+          </button>
         </div>
       </aside>
 
       {/* Main Content Area */}
       <div className="relative flex flex-1 flex-col min-w-0 overflow-hidden">
+        {!isChatRoom && user && (
+          <header className="hidden shrink-0 items-center justify-end gap-3 px-6 pt-4 lg:flex">
+            <span className="apple-eyebrow text-[9.5px]">
+              {inAdminArea ? "Admin console" : "Private workspace"}
+            </span>
+            <ProfileDropdown
+              accounts={[
+                {
+                  id: user.id,
+                  name: user.full_name,
+                  email: user.email,
+                  initials: getInitials(user.full_name),
+                  plan:
+                    user.role === "super_admin"
+                      ? "Super Admin"
+                      : user.role === "admin"
+                        ? "Admin"
+                        : user.role === "moderator"
+                          ? "Moderator"
+                          : "Member",
+                },
+              ]}
+              defaultAccountId={user.id}
+              items={[
+                { label: "Dashboard", icon: <Home className="size-4" />, onSelect: () => router.push("/dashboard") },
+                { label: "Profile & Settings", icon: <Settings className="size-4" />, onSelect: () => router.push("/settings") },
+                { label: "Library", icon: <Files className="size-4" />, onSelect: () => router.push("/library") },
+                ...(isAdmin
+                  ? [{ label: "Admin Console", icon: <Shield className="size-4" />, onSelect: () => router.push("/admin") }]
+                  : []),
+              ]}
+              theme={theme}
+              onThemeChange={(next) => setTheme(next)}
+              onSignOut={handleLogout}
+              holdDuration={600}
+              className="[&>button]:rounded-2xl [&>button]:border-[var(--separator)] [&>button]:bg-[var(--bg-surface)]/65 [&>button]:p-2 [&>button]:backdrop-blur-xl"
+            />
+          </header>
+        )}
+
         {!isChatRoom && (
-          <header className="flex lg:hidden items-center justify-between gap-3 border-b border-[var(--separator)] ios-glass px-4 py-2.5 shrink-0 z-20">
+          <header className="ios-glass z-20 mx-3 mt-3 flex shrink-0 items-center justify-between gap-3 rounded-2xl px-4 py-2.5 lg:hidden">
             <Link href="/dashboard" className="flex items-center gap-2">
               <BrandMark size={28} />
-              <span className="text-[15px] font-bold tracking-tight">PDF Chatbot</span>
+              <span className="text-[15px] font-semibold tracking-[-0.02em]">PDF Chatbot</span>
             </Link>
             <div className="flex items-center gap-1.5">
               {isAdmin && (
                 <Link
                   href={inAdminArea ? "/dashboard" : "/admin"}
-                  className="rounded-full bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent)]"
+                  className="rounded-full border border-[var(--separator)] bg-[var(--bg-surface)]/70 px-2.5 py-1 text-[11px] font-semibold text-[var(--text-secondary)]"
                 >
                   {inAdminArea ? "App" : "Admin"}
                 </Link>
@@ -407,30 +412,45 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </button>
               <Link
                 href="/settings"
-                className="flex h-8.5 w-8.5 items-center justify-center rounded-full bg-gradient-to-br from-[#007AFF] to-[#5856D6] text-[11px] font-bold text-white"
+                className="relative flex h-8.5 w-8.5 items-center justify-center overflow-hidden rounded-full bg-gradient-to-br from-[#0A84FF] to-[#5E5CE6] text-[11px] font-bold text-white"
                 aria-label="Settings"
               >
                 {user ? getInitials(user.full_name) : "U"}
+                {user?.avatar_url && (
+                  <span
+                    aria-hidden
+                    className="absolute inset-0 bg-cover bg-center"
+                    style={{ backgroundImage: `url("${user.avatar_url}")` }}
+                  />
+                )}
               </Link>
             </div>
           </header>
         )}
 
-        <main className={cn("flex-1 min-h-0", isChatRoom ? "overflow-hidden" : "overflow-y-auto pb-24 lg:pb-8")}>
+        <main className={cn("flex-1 min-h-0", isChatRoom ? "overflow-hidden" : "overflow-y-auto pb-28 lg:pb-10")}>
           {inAdminArea && !isAdmin ? (
             <div className="mx-auto max-w-md px-4 py-20 text-center space-y-3">
               <Shield className="mx-auto h-10 w-10 text-[var(--warning)]" />
-              <h1 className="text-[22px] font-bold">Admin access required</h1>
+              <h1 className="text-[22px] font-semibold tracking-[-0.03em]">Admin access required</h1>
               <p className="text-[13.5px] text-[var(--text-secondary)]">Sign in with an administrator account to open the Admin Console.</p>
               <Link href="/dashboard" className="ios-btn-primary inline-block rounded-full px-5 py-2 text-[13.5px]">Back to Home</Link>
             </div>
           ) : (
-            children
+            <motion.div
+              key={pathname}
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.38, ease: [0.23, 1, 0.32, 1] }}
+              className={isChatRoom ? "h-full" : undefined}
+            >
+              {children}
+            </motion.div>
           )}
         </main>
 
-        {/* Mobile iOS 5-Tab Bottom Bar (matches Canva Deck 2 Slide 5: Home, PDFs, Chat, Quiz, History) */}
-        <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 border-t border-[var(--separator)] ios-glass safe-bottom">
+        {/* Floating mobile tab bar */}
+        <nav className="ios-glass safe-bottom fixed bottom-3 left-3 right-3 z-30 rounded-[22px] border border-[var(--separator)] shadow-[var(--shadow-float)] lg:hidden">
           <div className="grid grid-cols-5 px-2 pt-1.5 pb-1">
             {MOBILE_TABS.map((item) => {
               const Icon = item.icon;
