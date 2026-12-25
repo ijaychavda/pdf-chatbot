@@ -1,6 +1,6 @@
 "use client";
 
-import React, { Suspense, useCallback, useEffect, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import {
@@ -12,9 +12,10 @@ import {
   Search,
   Upload,
 } from "lucide-react";
-import { useToast } from "@/components/providers";
+import { useAuth, useToast } from "@/components/providers";
 import { MultiPdfDropzone } from "@/components/pdf/MultiPdfDropzone";
 import { EmptyState, ModalSheet, StatusBadge } from "@/components/ui/primitives";
+import SaveButton from "@/components/kokonutui/save-button";
 import {
   createCollection,
   createConversation,
@@ -37,6 +38,7 @@ function LibraryInner() {
   const router = useRouter();
   const params = useSearchParams();
   const { toast } = useToast();
+  const { system } = useAuth();
 
   const [docs, setDocs] = useState<PdfDocument[]>([]);
   const [collections, setCollections] = useState<Collection[]>([]);
@@ -206,12 +208,47 @@ function LibraryInner() {
     }
   };
 
+  const pendingCollectionName = useRef("");
+
+  const handleAssignCollection = async (doc: PdfDocument, collectionId: string | null) => {
+    let targetId = collectionId;
+    if (targetId && !collections.some((c) => c.id === targetId)) {
+      const name = pendingCollectionName.current.trim();
+      pendingCollectionName.current = "";
+      if (!name) {
+        toast("Create the collection from the Library toolbar first.", "info");
+        return;
+      }
+      try {
+        const created = await createCollection({ name, color: "#0071E3" });
+        targetId = created.collection.id;
+      } catch (err) {
+        toast((err as Error).message, "error");
+        return;
+      }
+    }
+    try {
+      await updateDocument(doc.id, { collection_id: targetId });
+      toast(targetId ? "Saved to collection" : "Removed from collection", "success");
+      loadAll();
+    } catch (err) {
+      toast((err as Error).message, "error");
+    }
+  };
+
   const readyCount = docs.filter((d) => d.status === "ready").length;
+  const saveSwatches = ["bg-sky-400", "bg-indigo-400", "bg-emerald-400", "bg-orange-400", "bg-rose-400", "bg-teal-400"];
+  const saveCollections = collections.map((c, i) => ({
+    id: c.id,
+    name: c.name,
+    count: c.doc_count,
+    color: saveSwatches[i % saveSwatches.length],
+  }));
 
   return (
     <div className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-7 lg:px-8 space-y-5">
       <div>
-        <h1 className="text-[32px] sm:text-[36px] font-bold tracking-[-0.03em] leading-tight">
+        <h1 className="apple-title text-[34px] sm:text-[44px]">
           Multi-PDF Library &amp; Upload
         </h1>
         <p className="mt-0.5 text-[14px] text-[var(--text-secondary)]">
@@ -391,9 +428,26 @@ function LibraryInner() {
                       Unlock PDF
                     </button>
                   ) : null}
-                  <p className="text-[11px] text-[var(--text-tertiary)] tabular-nums">
-                    Indexed · {doc.chunk_count || 0} chunks · {formatBytes(doc.size_bytes)}
-                  </p>
+                  <div className="flex items-center justify-between gap-2 pt-1" onClick={(e) => e.stopPropagation()}>
+                    <p className="text-[11px] text-[var(--text-tertiary)] tabular-nums">
+                      {doc.chunk_count || 0} chunks · {formatBytes(doc.size_bytes)}
+                    </p>
+                    {saveCollections.length > 0 ? (
+                      <SaveButton
+                        key={`${doc.id}-${saveCollections.length}`}
+                        collections={saveCollections}
+                        defaultCollection={doc.collection_id || undefined}
+                        defaultSaved={Boolean(doc.collection_id)}
+                        onSave={(id) => void handleAssignCollection(doc, id)}
+                        onMove={(id) => void handleAssignCollection(doc, id)}
+                        onRemove={() => void handleAssignCollection(doc, null)}
+                        onCollectionCreate={(name) => {
+                          pendingCollectionName.current = name;
+                        }}
+                        className="origin-right scale-[0.78]"
+                      />
+                    ) : null}
+                  </div>
                 </div>
               </div>
             );
@@ -481,7 +535,7 @@ function LibraryInner() {
       </AnimatePresence>
 
       <ModalSheet open={uploadOpen} onClose={() => setUploadOpen(false)} title="Upload Multiple PDFs" maxWidth="max-w-xl">
-        <MultiPdfDropzone collections={collections} defaultCollectionId={collFilter !== "all" ? collFilter : undefined} onUploaded={() => loadAll()} />
+        <MultiPdfDropzone collections={collections} defaultCollectionId={collFilter !== "all" ? collFilter : undefined} maxFileSizeMb={system?.max_upload_mb || 50} onUploaded={() => loadAll()} />
       </ModalSheet>
 
       <ModalSheet open={newCollOpen} onClose={() => setNewCollOpen(false)} title="New Collection" maxWidth="max-w-md">

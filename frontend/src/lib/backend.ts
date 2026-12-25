@@ -139,10 +139,12 @@ export async function updatePreferences(patch: Record<string, unknown>): Promise
   return normalizeUser(data.user);
 }
 
-export async function updateProfile(fullName: string): Promise<User> {
+export async function updateProfile(fullName: string, avatarUrl?: string | null): Promise<User> {
+  const payload: Record<string, unknown> = { full_name: fullName };
+  if (avatarUrl !== undefined) payload.avatar_url = avatarUrl;
   const data = await apiFetch<{ user: Record<string, unknown> }>(`${API}/me`, {
     method: "PATCH",
-    body: JSON.stringify({ full_name: fullName }),
+    body: JSON.stringify(payload),
   });
   return normalizeUser(data.user);
 }
@@ -154,8 +156,8 @@ export async function changePassword(currentPassword: string, newPassword: strin
   });
 }
 
-export async function requestEmailVerification(): Promise<{ message: string; verify_token?: string }> {
-  return apiFetch<{ message: string; verify_token?: string }>(`${API}/auth/verify-email/request`, {
+export async function requestEmailVerification(): Promise<{ message: string; verify_token?: string; verify_url?: string }> {
+  return apiFetch<{ message: string; verify_token?: string; verify_url?: string }>(`${API}/auth/verify-email/request`, {
     method: "POST",
     body: JSON.stringify({}),
   });

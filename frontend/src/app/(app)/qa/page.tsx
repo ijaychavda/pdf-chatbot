@@ -135,7 +135,7 @@ function QAPageInner() {
   return (
     <div className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-7 lg:px-8 space-y-5">
       <div>
-        <h1 className="text-[32px] sm:text-[36px] font-bold tracking-[-0.03em] leading-tight">
+        <h1 className="apple-title text-[34px] sm:text-[44px]">
           All Q&amp;A Extractor
         </h1>
         <p className="mt-0.5 text-[14px] text-[var(--text-secondary)]">
@@ -198,8 +198,10 @@ function QAPageInner() {
               if (!activeBank) return;
               try {
                 await deleteQABank(activeBank.id);
-                setBanks((prev) => prev.filter((b) => b.id !== activeBank.id));
+                const remaining = banks.filter((b) => b.id !== activeBank.id);
+                setBanks(remaining);
                 setActiveBank(null);
+                if (remaining[0]) await loadBankDetail(remaining[0].id);
                 toast("Q&A bank deleted", "info");
               } catch (err) {
                 toast((err as Error).message, "error");

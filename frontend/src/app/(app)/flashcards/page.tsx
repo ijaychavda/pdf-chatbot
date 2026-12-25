@@ -31,12 +31,16 @@ export default function FlashcardsPage() {
   const loadDecks = useCallback(async () => {
     try {
       const res = await listFlashcardDecks();
-      setDecks(res.decks || []);
-      if (!deckId && res.decks?.[0]) setDeckId(String(res.decks[0].id));
+      const list = res.decks || [];
+      setDecks(list);
+      setDeckId((prev) => {
+        if (prev && list.some((deck) => String(deck.id) === prev)) return prev;
+        return list[0] ? String(list[0].id) : "";
+      });
     } catch (err) {
       toast((err as Error).message, "error");
     }
-  }, [deckId, toast]);
+  }, [toast]);
 
   const loadCards = useCallback(async (id: string) => {
     if (!id) return;
@@ -57,7 +61,9 @@ export default function FlashcardsPage() {
   }, [loadDecks]);
 
   useEffect(() => {
+    setShowBack({});
     if (deckId) void loadCards(deckId);
+    else setCards([]);
   }, [deckId, loadCards]);
 
   const createDeck = async (e: React.FormEvent) => {
@@ -99,7 +105,8 @@ export default function FlashcardsPage() {
     if (!window.confirm("Delete this flashcard deck?")) return;
     try {
       await deleteFlashcardDeck(id);
-      if (deckId === id) setDeckId("");
+      setDeckId((prev) => (prev === id ? "" : prev));
+      setCards((prev) => (deckId === id ? [] : prev));
       await loadDecks();
     } catch (err) {
       toast((err as Error).message, "error");
@@ -109,7 +116,7 @@ export default function FlashcardsPage() {
   return (
     <div className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-7 lg:px-8 space-y-5">
       <div>
-        <h1 className="text-[32px] sm:text-[36px] font-bold tracking-[-0.03em] leading-tight">Flashcards</h1>
+        <h1 className="apple-title text-[34px] sm:text-[44px]">Flashcards</h1>
         <p className="mt-0.5 text-[14px] text-[var(--text-secondary)]">
           Spaced-repetition decks generated from your PDFs.
         </p>

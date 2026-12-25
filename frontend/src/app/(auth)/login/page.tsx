@@ -3,10 +3,11 @@
 import React, { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { motion } from "framer-motion";
 import { Check, Copy, Loader2 } from "lucide-react";
 import { useAuth, useToast } from "@/components/providers";
-import { BrandMark, ModalSheet } from "@/components/ui/primitives";
+import { ModalSheet } from "@/components/ui/primitives";
+import { AuthShell } from "@/components/auth/AuthShell";
+import Loader from "@/components/kokonutui/loader";
 import { apiFetch } from "@/lib/api";
 import { acceptWorkspaceInvite, firebaseLogin, getGoogleAuthInfo, normalizeUser, startGoogleOAuth } from "@/lib/backend";
 import type { User } from "@/lib/types";
@@ -165,33 +166,13 @@ function LoginFormInner() {
   };
 
   return (
-    <div className="relative flex min-h-screen items-center justify-center overflow-hidden auth-ambient px-4 py-10">
-      {/* Subtle Apple ambient pearl circles (matches Canva Deck 1 Slide 2) */}
-      <div className="pointer-events-none absolute -left-24 top-12 h-[380px] w-[380px] rounded-full bg-[#007AFF]/[0.07] blur-2xl dark:bg-[#0A84FF]/[0.12]" />
-      <div className="pointer-events-none absolute -right-20 bottom-10 h-[320px] w-[320px] rounded-full bg-white/60 blur-xl dark:bg-[#5E5CE6]/[0.12]" />
-
-      <motion.div
-        initial={{ opacity: 0, y: 18, scale: 0.98 }}
-        animate={{ opacity: 1, y: 0, scale: 1 }}
-        transition={{ type: "spring", stiffness: 360, damping: 32 }}
-        className="relative z-10 w-full max-w-[408px] rounded-[28px] bg-[var(--bg-surface)]/92 backdrop-blur-2xl border border-[var(--separator)] px-7 py-8 sm:px-8 shadow-[0_18px_50px_rgba(0,0,0,0.07)] dark:shadow-[0_18px_50px_rgba(0,0,0,0.55)]"
-      >
-        <div className="flex flex-col items-center text-center">
-          <BrandMark size={52} />
-          <h1 className="mt-4 text-[24px] font-bold tracking-[-0.02em] leading-tight">
-            Sign in to PDF Chatbot
-          </h1>
-          <p className="mt-1 text-[13.5px] text-[var(--text-secondary)]">
-            Grounded Hybrid RAG · All Q&amp;A · Interactive Quiz
-          </p>
-        </div>
-
-        {/* Native Apple & Google buttons (exact Canva Deck 1 Slide 2 layout) */}
-        <div className="mt-6 space-y-2.5">
+    <>
+      <AuthShell title="Sign in" subtitle="Welcome back.">
+        <div className="space-y-2.5">
           <button
             type="button"
             onClick={handleGoogleClick}
-            className="flex w-full items-center justify-center gap-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--separator)] px-4 py-2.5 text-[14px] font-semibold text-[var(--text-primary)] shadow-[0_1px_2px_rgba(0,0,0,0.04)] hover:bg-[var(--bg-secondary)] transition active:scale-[0.98]"
+            className="flex w-full items-center justify-center gap-2.5 rounded-2xl border border-[var(--separator)] bg-[var(--bg-surface)]/80 px-4 py-3 text-[14px] font-medium text-[var(--text-primary)] backdrop-blur-xl transition hover:bg-[var(--bg-surface)] active:scale-[0.985]"
           >
             <GoogleLogo />
             <span>Continue with Google</span>
@@ -202,7 +183,7 @@ function LoginFormInner() {
               type="button"
               disabled={submitting || firebaseBusy}
               onClick={handleFirebaseGoogle}
-              className="flex w-full items-center justify-center gap-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--accent)]/40 px-4 py-2.5 text-[14px] font-semibold text-[var(--accent)] shadow-[0_1px_2px_rgba(0,0,0,0.04)] hover:bg-[var(--accent-soft)] transition active:scale-[0.98] disabled:opacity-60"
+              className="flex w-full items-center justify-center gap-2.5 rounded-2xl border border-[var(--accent)]/35 bg-[var(--accent-soft)] px-4 py-3 text-[14px] font-medium text-[var(--accent)] transition hover:bg-[var(--accent-soft)]/80 active:scale-[0.985] disabled:opacity-60"
             >
               <GoogleLogo />
               <span>{firebaseBusy ? "Signing in…" : "Continue with Google (Firebase)"}</span>
@@ -212,16 +193,22 @@ function LoginFormInner() {
           <button
             type="button"
             onClick={() => toast("Apple Sign-In requires an Apple Developer Service ID in .env", "info")}
-            className="flex w-full items-center justify-center gap-2.5 rounded-full bg-[#000000] dark:bg-white dark:text-black px-4 py-2.5 text-[14px] font-semibold text-white hover:opacity-90 transition active:scale-[0.98]"
+            className="flex w-full items-center justify-center gap-2.5 rounded-2xl bg-[#1d1d1f] px-4 py-3 text-[14px] font-medium text-white transition hover:opacity-90 active:scale-[0.985] dark:bg-white dark:text-black"
           >
             <AppleLogo />
             <span>Continue with Apple</span>
           </button>
         </div>
 
-        <form onSubmit={(e) => { e.preventDefault(); submitCredentials(email, password); }} className="mt-6 space-y-3.5">
+        <div className="my-6 flex items-center gap-3 text-[11px] font-medium uppercase tracking-[0.1em] text-[var(--text-tertiary)]">
+          <span className="h-px flex-1 bg-[var(--separator)]" />
+          or continue with email
+          <span className="h-px flex-1 bg-[var(--separator)]" />
+        </div>
+
+        <form onSubmit={(e) => { e.preventDefault(); submitCredentials(email, password); }} className="space-y-4">
           <div>
-            <label className="mb-1.5 block text-[12px] font-semibold text-[var(--text-secondary)]">
+            <label className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
               Email
             </label>
             <input
@@ -231,14 +218,19 @@ function LoginFormInner() {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="name@studio.com"
-              className="ios-input w-full px-3.5 py-2.5 text-[14.5px]"
+              className="ios-input w-full px-4 py-3 text-[15px]"
             />
           </div>
 
           <div>
-            <label className="mb-1.5 block text-[12px] font-semibold text-[var(--text-secondary)]">
-              Password
-            </label>
+            <div className="mb-1.5 flex items-center justify-between">
+              <label className="block text-[12px] font-medium text-[var(--text-secondary)]">
+                Password
+              </label>
+              <Link href="/forgot-password" className="text-[12px] font-medium text-[var(--accent)] transition hover:opacity-70">
+                Forgot password?
+              </Link>
+            </div>
             <div className="relative">
               <input
                 type={showPw ? "text" : "password"}
@@ -247,35 +239,30 @@ function LoginFormInner() {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Enter your password"
-                className="ios-input w-full px-3.5 py-2.5 pr-14 text-[14.5px]"
+                className="ios-input w-full px-4 py-3 pr-16 text-[15px]"
               />
               <button
                 type="button"
                 onClick={() => setShowPw((v) => !v)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-[12.5px] font-semibold text-[var(--accent)] hover:underline"
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-[12px] font-medium text-[var(--accent)] transition hover:opacity-70"
               >
                 {showPw ? "Hide" : "Show"}
               </button>
             </div>
           </div>
 
-          <div className="flex items-center justify-between pt-0.5 text-[12.5px]">
-            <label className="flex cursor-pointer items-center gap-2 text-[var(--text-secondary)]">
-              <input
-                type="checkbox"
-                checked={remember}
-                onChange={(e) => setRemember(e.target.checked)}
-                className="h-4 w-4 rounded accent-[#007AFF]"
-              />
-              Remember me
-            </label>
-            <Link href="/forgot-password" className="font-semibold text-[var(--accent)] hover:underline">
-              Forgot password?
-            </Link>
-          </div>
+          <label className="flex cursor-pointer items-center gap-2 text-[13px] text-[var(--text-secondary)]">
+            <input
+              type="checkbox"
+              checked={remember}
+              onChange={(e) => setRemember(e.target.checked)}
+              className="h-4 w-4 rounded accent-[var(--accent)]"
+            />
+            Remember me on this device
+          </label>
 
           {mfaRequired && (
-            <div className="space-y-2 rounded-2xl border border-[var(--separator)] bg-[var(--bg-secondary)] p-3.5">
+            <div className="space-y-2 rounded-2xl border border-[var(--separator)] bg-[var(--bg-secondary)]/60 p-4">
               <p className="text-[12.5px] font-semibold text-[var(--text-primary)]">
                 Two-factor authentication required
               </p>
@@ -290,7 +277,7 @@ function LoginFormInner() {
               <button
                 type="button"
                 onClick={() => setUseRecovery((v) => !v)}
-                className="text-[12px] font-semibold text-[var(--accent)] hover:underline"
+                className="text-[12px] font-medium text-[var(--accent)] hover:underline"
               >
                 {useRecovery ? "Use authenticator code instead" : "Use a recovery code instead"}
               </button>
@@ -298,7 +285,7 @@ function LoginFormInner() {
           )}
 
           {error && (
-            <div className="rounded-xl bg-[var(--danger-soft)] px-3.5 py-2.5 text-[12.5px] font-medium text-[var(--danger)]">
+            <div className="rounded-2xl bg-[var(--danger-soft)] px-4 py-3 text-[13px] font-medium text-[var(--danger)]">
               {error}
             </div>
           )}
@@ -306,15 +293,14 @@ function LoginFormInner() {
           <button
             type="submit"
             disabled={submitting}
-            className="ios-btn-primary mt-1 flex w-full items-center justify-center gap-2 rounded-full px-4 py-2.5 text-[14.5px] shadow-[0_6px_18px_rgba(0,122,255,0.28)]"
+            className="ios-btn-primary mt-1 flex w-full items-center justify-center gap-2 px-4 py-3 text-[15px]"
           >
             {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
             Sign In
           </button>
         </form>
 
-        {/* Proper breathing room under Sign In & Try Demo Workspace (fixed from Canva slide!) */}
-        <div className="mt-4 flex flex-col items-center gap-3.5">
+        <div className="mt-7 flex flex-col items-center gap-3.5">
           <button
             type="button"
             disabled={submitting}
@@ -323,19 +309,19 @@ function LoginFormInner() {
               setPassword("Demo1234!");
               submitCredentials("demo@pdfchat.app", "Demo1234!");
             }}
-            className="rounded-full bg-[var(--accent-soft)] px-5 py-2 text-[12.5px] font-semibold text-[var(--accent)] hover:bg-[var(--accent)] hover:text-white transition"
+            className="text-[13px] font-medium text-[var(--text-secondary)] transition hover:text-[var(--accent)]"
           >
-            Try Demo Workspace
+            Try the demo workspace →
           </button>
 
-          <p className="text-[12.5px] text-[var(--text-secondary)]">
+          <p className="text-[13px] text-[var(--text-secondary)]">
             New here?{" "}
-            <Link href="/signup" className="font-semibold text-[var(--accent)] hover:underline">
+            <Link href="/signup" className="font-medium text-[var(--accent)] hover:underline">
               Create account
             </Link>
           </p>
         </div>
-      </motion.div>
+      </AuthShell>
 
       <ModalSheet
         open={googleSheet}
@@ -371,13 +357,19 @@ function LoginFormInner() {
           </button>
         </div>
       </ModalSheet>
-    </div>
+    </>
   );
 }
 
 export default function LoginPage() {
   return (
-    <Suspense fallback={<div className="min-h-screen auth-ambient" />}>
+    <Suspense
+      fallback={
+        <div className="auth-ambient flex min-h-screen items-center justify-center">
+          <Loader size="sm" title="Preparing sign in" subtitle="" />
+        </div>
+      }
+    >
       <LoginFormInner />
     </Suspense>
   );

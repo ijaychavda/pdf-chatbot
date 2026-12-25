@@ -2,9 +2,10 @@
 
 import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ChevronRight } from "lucide-react";
 import { useAuth, useTheme, useToast } from "@/components/providers";
-import { SegmentedControl, ToggleSwitch } from "@/components/ui/primitives";
+import { ModalSheet, SegmentedControl, ToggleSwitch } from "@/components/ui/primitives";
+import AvatarPicker from "@/components/kokonutui/avatar-picker";
+import UndoButton from "@/components/kokonutui/undo-button";
 import {
   changePassword,
   deleteAccount,
@@ -39,6 +40,9 @@ export default function SettingsPage() {
   const [pwBusy, setPwBusy] = useState(false);
   const [displayName, setDisplayName] = useState(user?.full_name || "");
   const [nameBusy, setNameBusy] = useState(false);
+  const [avatarOpen, setAvatarOpen] = useState(false);
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const [verifyUrl, setVerifyUrl] = useState("");
   const [mfaEnabled, setMfaEnabled] = useState(false);
   const [mfaPending, setMfaPending] = useState<{ secret: string; otpauth_url: string; recovery_codes: string[] } | null>(null);
   const [mfaCode, setMfaCode] = useState("");
@@ -140,9 +144,30 @@ export default function SettingsPage() {
     }
   };
 
+  const handleSaveAvatar = async (value: { seed: string; displayName: string }) => {
+    if (avatarBusy) return;
+    setAvatarBusy(true);
+    try {
+      const url = `https://api.dicebear.com/9.x/notionists/svg?seed=${encodeURIComponent(value.seed)}&backgroundColor=e5e5e5`;
+      const updated = await updateProfile((user?.full_name || displayName || value.displayName).trim(), url);
+      setUser(updated);
+      setAvatarOpen(false);
+      toast("Avatar updated", "success");
+    } catch (err) {
+      toast((err as Error).message, "error");
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
+
   const handleVerifyRequest = async () => {
     try {
       const res = await requestEmailVerification();
+      const localUrl =
+        res.verify_token && typeof window !== "undefined"
+          ? `${window.location.origin}/verify-email?token=${encodeURIComponent(res.verify_token)}`
+          : "";
+      setVerifyUrl(localUrl || res.verify_url || "");
       toast(res.message || "Verification email sent", "success");
     } catch (err) {
       toast((err as Error).message, "error");
@@ -195,7 +220,7 @@ export default function SettingsPage() {
   return (
     <div className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-7 lg:px-8 space-y-6">
       <div>
-        <h1 className="text-[32px] sm:text-[36px] font-bold tracking-[-0.03em] leading-tight">
+        <h1 className="apple-title text-[34px] sm:text-[44px]">
           Profile &amp; Settings
         </h1>
         <p className="mt-0.5 text-[14px] text-[var(--text-secondary)]">
@@ -208,17 +233,41 @@ export default function SettingsPage() {
         {/* Left Column */}
         <div className="lg:col-span-6 space-y-5">
           <div className="ios-card flex items-center gap-4 p-5">
-            <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-[22px] font-bold text-white shadow-[0_6px_18px_rgba(0,122,255,0.28)]">
+            <button
+              type="button"
+              onClick={() => setAvatarOpen(true)}
+              className="relative flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-full bg-gradient-to-br from-[#0A84FF] to-[#5E5CE6] text-[22px] font-semibold text-white shadow-[0_8px_22px_rgba(0,113,227,0.28)] transition hover:scale-[1.03]"
+              aria-label="Change avatar"
+            >
               {user ? getInitials(user.full_name) : "U"}
-            </div>
+              {user?.avatar_url && (
+                <span
+                  aria-hidden
+                  className="absolute inset-0 bg-cover bg-center"
+                  style={{ backgroundImage: `url("${user.avatar_url}")` }}
+                />
+              )}
+            </button>
             <div className="min-w-0 flex-1">
-              <p className="truncate text-[19px] font-bold tracking-tight">{user?.full_name}</p>
+              <p className="truncate text-[20px] font-semibold tracking-[-0.03em]">{user?.full_name}</p>
               <p className="truncate text-[13px] text-[var(--text-secondary)]">{user?.email}</p>
-              <p className="mt-0.5 text-[11.5px] font-semibold text-[var(--accent)] capitalize">
-                {user?.role === "admin" ? "Administrator · Full Access" : "Standard Workspace"}
+              <p className="mt-0.5 text-[11.5px] font-medium capitalize text-[var(--accent)]">
+                {user?.role === "super_admin"
+                  ? "Super administrator"
+                  : user?.role === "admin"
+                    ? "Administrator · Full access"
+                    : user?.role === "moderator"
+                      ? "Moderator"
+                      : "Standard workspace"}
               </p>
             </div>
-            <ChevronRight className="h-4.5 w-4.5 text-[var(--text-tertiary)]" />
+            <button
+              type="button"
+              onClick={() => setAvatarOpen(true)}
+              className="ios-btn-secondary shrink-0 px-3.5 py-2 text-[12px] font-medium"
+            >
+              Change avatar
+            </button>
           </div>
 
           <section className="space-y-2">
@@ -330,6 +379,11 @@ export default function SettingsPage() {
               ) : null}
               <button type="button" onClick={() => void downloadAccountExport()} className="rounded-full bg-[var(--bg-secondary)] px-3 py-1.5 text-[11.5px] font-semibold text-[var(--text-secondary)]">Export my data</button>
             </div>
+            {verifyUrl ? (
+              <a href={verifyUrl} target="_blank" rel="noreferrer" className="block break-all rounded-xl bg-[var(--accent-soft)] px-3 py-2 text-[11.5px] font-medium text-[var(--accent)] hover:underline">
+                Open verification link
+              </a>
+            ) : null}
           </form>
 
           <section className="space-y-2">
@@ -415,9 +469,17 @@ export default function SettingsPage() {
                       Current
                     </span>
                   ) : (
-                    <button onClick={() => revokeSession(s.id)} className="text-[12.5px] font-semibold text-[var(--danger)] hover:underline">
-                      Revoke
-                    </button>
+                    <UndoButton
+                      label="Revoke"
+                      doneLabel="Revoked"
+                      duration={4000}
+                      pauseOnHover={false}
+                      resetAfter={1200}
+                      onCommit={() => {
+                        void revokeSession(s.id);
+                      }}
+                      className="h-8 border-[var(--separator)] bg-[var(--bg-surface)] text-[12px] text-[var(--danger)]"
+                    />
                   )}
                 </div>
               ))}
@@ -443,6 +505,22 @@ export default function SettingsPage() {
           </p>
         </div>
       </div>
+
+      <ModalSheet
+        open={avatarOpen}
+        onClose={() => setAvatarOpen(false)}
+        title="Choose your avatar"
+        subtitle="Drag the coin or shuffle to pick a face for your profile."
+        maxWidth="max-w-xl"
+      >
+        <AvatarPicker
+          defaultValue={{ displayName: user?.full_name || "User", variant: 0 }}
+          title="Notionist avatar"
+          description="A generated face from your display name. Drag to flip or shuffle."
+          submitLabel={avatarBusy ? "Saving…" : "Use this avatar"}
+          onComplete={(value) => void handleSaveAvatar(value)}
+        />
+      </ModalSheet>
     </div>
   );
 }

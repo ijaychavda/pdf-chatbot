@@ -39,7 +39,11 @@ export default function SearchPage() {
     const jump = String(item.jump_url || "/dashboard");
     if (jump.startsWith("/library")) return `/library${jump.includes("?") ? jump.slice(jump.indexOf("?")) : ""}`;
     if (jump.startsWith("/chat")) return jump;
-    if (jump.startsWith("/saved")) return "/history";
+    if (jump.startsWith("/saved")) return "/saved";
+    if (jump.startsWith("/quiz/")) {
+      const quizId = jump.split("/").filter(Boolean).pop();
+      return quizId ? `/quiz?quizId=${encodeURIComponent(quizId)}` : "/quiz";
+    }
     if (jump.startsWith("/quiz")) return "/quiz";
     return "/dashboard";
   };
@@ -47,7 +51,7 @@ export default function SearchPage() {
   return (
     <div className="mx-auto w-full max-w-4xl px-4 py-6 sm:px-7 lg:px-8 space-y-5">
       <div>
-        <h1 className="text-[32px] sm:text-[36px] font-bold tracking-[-0.03em] leading-tight">Global Search</h1>
+        <h1 className="apple-title text-[34px] sm:text-[44px]">Global Search</h1>
         <p className="mt-0.5 text-[14px] text-[var(--text-secondary)]">
           Search passages, chats, saved notes, and quizzes across your library.
         </p>

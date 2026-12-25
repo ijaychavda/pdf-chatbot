@@ -5,6 +5,7 @@ import Link from "next/link";
 import { ShieldAlert } from "lucide-react";
 import { useAuth, useToast } from "@/components/providers";
 import { getAdminOverview } from "@/lib/backend";
+import { canAccessAdminPath } from "@/lib/permissions";
 import type { AdminOverview } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -103,12 +104,16 @@ export default function AdminOverviewPage() {
           <Link href="/admin/security" className="ios-btn-secondary rounded-full px-4 py-2 text-[13px] font-semibold">
             Security
           </Link>
-          <Link href="/admin/ai" className="ios-btn-secondary rounded-full px-4 py-2 text-[13px] font-semibold">
-            AI &amp; Plans
-          </Link>
-          <Link href="/admin/system" className="ios-btn-primary rounded-full px-4 py-2 text-[13px]">
-            RAG Engine &amp; Logs
-          </Link>
+          {canAccessAdminPath(user?.role, "/admin/ai") ? (
+            <Link href="/admin/ai" className="ios-btn-secondary rounded-full px-4 py-2 text-[13px] font-semibold">
+              AI &amp; Plans
+            </Link>
+          ) : null}
+          {canAccessAdminPath(user?.role, "/admin/system") ? (
+            <Link href="/admin/system" className="ios-btn-primary rounded-full px-4 py-2 text-[13px]">
+              RAG Engine &amp; Logs
+            </Link>
+          ) : null}
         </div>
       </div>
 

@@ -14,6 +14,12 @@ import {
   updateAdminUser,
 } from "@/lib/backend";
 import type { AdminUserRow, UserRole } from "@/lib/types";
+import {
+  canImpersonateUsers,
+  canManageTargetUser,
+  canManageUsers,
+  grantableRoles,
+} from "@/lib/permissions";
 import { cn, formatBytes, getInitials } from "@/lib/utils";
 
 const AVATAR_BG = ["#5856D6", "#007AFF", "#FF3B30", "#34C759", "#FF9500"];
@@ -21,6 +27,10 @@ const AVATAR_BG = ["#5856D6", "#007AFF", "#FF3B30", "#34C759", "#FF9500"];
 export default function AdminUsersPage() {
   const { toast } = useToast();
   const { user, refreshUser } = useAuth();
+  const actorRole = user?.role || "user";
+  const canManage = canManageUsers(actorRole);
+  const roles = grantableRoles(actorRole);
+  const canImpersonate = canImpersonateUsers(actorRole);
   const [users, setUsers] = useState<AdminUserRow[]>([]);
   const [q, setQ] = useState("");
   const [filterBy, setFilterBy] = useState("all");
@@ -104,7 +114,14 @@ export default function AdminUsersPage() {
   const handleResetPassword = async (u: AdminUserRow) => {
     try {
       const res = await resetAdminUserPassword(u.id, true);
-      setResetLink(res.reset_url);
+      try {
+        const parsed = new URL(res.reset_url, window.location.origin);
+        parsed.protocol = window.location.protocol;
+        parsed.host = window.location.host;
+        setResetLink(parsed.toString());
+      } catch {
+        setResetLink(res.reset_url);
+      }
       toast("Reset link generated", "success");
     } catch (err) {
       toast((err as Error).message, "error");
@@ -151,9 +168,11 @@ export default function AdminUsersPage() {
             Manage accounts, storage quotas per tenant, roles, and active sessions.
           </p>
         </div>
-        <button onClick={() => setCreateOpen(true)} className="ios-btn-primary inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-[13px]">
-          <Plus className="h-4 w-4" /> New user
-        </button>
+        {canManage ? (
+          <button onClick={() => setCreateOpen(true)} className="ios-btn-primary inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-[13px]">
+            <Plus className="h-4 w-4" /> New user
+          </button>
+        ) : null}
       </div>
 
       {impersonating ? (
@@ -235,6 +254,8 @@ export default function AdminUsersPage() {
           <tbody className="divide-y divide-[var(--separator)] text-[13.5px]">
             {users.map((u, idx) => {
               const pct = Math.min(100, Math.round((u.storage_used_b / Math.max(1, u.storage_quota_b)) * 100));
+              const manageable = canManageTargetUser(actorRole, user?.id, { id: u.id, role: u.role });
+              const isSelf = u.id === user?.id;
               return (
                 <tr key={u.id} className="hover:bg-[var(--bg-secondary)]/45">
                   <td className="px-4 py-3.5">
@@ -283,31 +304,41 @@ export default function AdminUsersPage() {
                     </p>
                   </td>
                   <td className="px-4 py-3.5 text-right whitespace-nowrap space-x-3 text-[12px] font-semibold">
-                    <button
-                      onClick={() => {
-                        setEditUser(u);
-                        setQuotaMb(Math.round(u.storage_quota_b / (1024 * 1024)));
-                        setRole(u.role);
-                      }}
-                      className="text-[var(--accent)] hover:underline"
-                    >
-                      Edit Quota
-                    </button>
-                    <button onClick={() => handleToggleSuspend(u)} className="text-[var(--accent)] hover:underline">
-                      {u.status === "suspended" ? "Activate" : "Suspend"}
-                    </button>
-                    <button onClick={() => handleRevoke(u)} className="text-[var(--danger)] hover:underline">
-                      Revoke Sessions
-                    </button>
-                    <button onClick={() => void handleResetPassword(u)} className="text-[var(--accent)] hover:underline">
-                      Reset Password
-                    </button>
-                    <button onClick={() => void handleImpersonate(u)} className="text-[var(--accent)] hover:underline" title="Super admins only">
-                      <UserCog className="mr-0.5 inline h-3.5 w-3.5" />Impersonate
-                    </button>
-                    <button onClick={() => void handleDelete(u)} className="text-[var(--danger)] hover:underline">
-                      Delete
-                    </button>
+                    {manageable ? (
+                      <>
+                        <button
+                          onClick={() => {
+                            setEditUser(u);
+                            setQuotaMb(Math.round(u.storage_quota_b / (1024 * 1024)));
+                            setRole(u.role);
+                          }}
+                          className="text-[var(--accent)] hover:underline"
+                        >
+                          Edit Quota
+                        </button>
+                        <button onClick={() => handleToggleSuspend(u)} className="text-[var(--accent)] hover:underline">
+                          {u.status === "suspended" ? "Activate" : "Suspend"}
+                        </button>
+                        <button onClick={() => handleRevoke(u)} className="text-[var(--danger)] hover:underline">
+                          Revoke Sessions
+                        </button>
+                        <button onClick={() => void handleResetPassword(u)} className="text-[var(--accent)] hover:underline">
+                          Reset Password
+                        </button>
+                        {canImpersonate && !isSelf ? (
+                          <button onClick={() => void handleImpersonate(u)} className="text-[var(--accent)] hover:underline" title="Super admins only">
+                            <UserCog className="mr-0.5 inline h-3.5 w-3.5" />Impersonate
+                          </button>
+                        ) : null}
+                        {!isSelf ? (
+                          <button onClick={() => void handleDelete(u)} className="text-[var(--danger)] hover:underline">
+                            Delete
+                          </button>
+                        ) : null}
+                      </>
+                    ) : (
+                      <span className="text-[11.5px] font-normal text-[var(--text-tertiary)]">Read only</span>
+                    )}
                   </td>
                 </tr>
               );
@@ -321,10 +352,9 @@ export default function AdminUsersPage() {
           <div>
             <label className="mb-1 block text-[12.5px] font-semibold text-[var(--text-secondary)]">Role</label>
             <select value={role} onChange={(e) => setRole(e.target.value as UserRole)} className="ios-input w-full px-3.5 py-2.5 text-[14.5px]">
-              <option value="user">User</option>
-              <option value="moderator">Moderator</option>
-              <option value="admin">Admin</option>
-              <option value="super_admin">Super Admin</option>
+              {roles.map((r) => (
+                <option key={r} value={r}>{r.replace("_", " ")}</option>
+              ))}
             </select>
           </div>
           <div>
@@ -343,10 +373,9 @@ export default function AdminUsersPage() {
           <input required type="email" value={newForm.email} onChange={(e) => setNewForm({ ...newForm, email: e.target.value })} placeholder="Email" className="ios-input w-full px-3.5 py-2.5 text-[14px]" />
           <input type="password" value={newForm.password} onChange={(e) => setNewForm({ ...newForm, password: e.target.value })} placeholder="Password (leave empty to generate)" className="ios-input w-full px-3.5 py-2.5 text-[14px]" />
           <select value={newForm.role} onChange={(e) => setNewForm({ ...newForm, role: e.target.value as UserRole })} className="ios-input w-full px-3.5 py-2.5 text-[14px]">
-            <option value="user">User</option>
-            <option value="moderator">Moderator</option>
-            <option value="admin">Admin</option>
-            <option value="super_admin">Super Admin</option>
+            {roles.map((r) => (
+              <option key={r} value={r}>{r.replace("_", " ")}</option>
+            ))}
           </select>
           <label className="flex items-center gap-2 text-[12.5px] text-[var(--text-secondary)]">
             <input type="checkbox" checked={newForm.force_password_reset} onChange={(e) => setNewForm({ ...newForm, force_password_reset: e.target.checked })} />

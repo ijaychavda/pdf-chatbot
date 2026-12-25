@@ -19,16 +19,18 @@ import {
   Pencil,
   Pin,
   Plus,
+  Quote,
+  Share2,
   Sparkles,
   Square,
-  ThumbsDown,
-  ThumbsUp,
   Trash2,
   X,
 } from "lucide-react";
 import { useToast } from "@/components/providers";
 import { MessageMarkdown } from "@/components/chat/MessageMarkdown";
 import { ModalSheet, SegmentedControl } from "@/components/ui/primitives";
+import HelpfulRating from "@/components/kokonutui/helpful-rating";
+import LiquidGlassButton from "@/components/kokonutui/liquid-glass-button";
 import { apiFetch, streamChatMessage } from "@/lib/api";
 import {
   createSavedNote,
@@ -85,6 +87,7 @@ export default function ChatWorkspacePage() {
   const [streamingText, setStreamingText] = useState("");
   const [streamingSources, setStreamingSources] = useState<Citation[]>([]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [ratingMsgId, setRatingMsgId] = useState<string | null>(null);
 
   const [addPdfOpen, setAddPdfOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
@@ -645,22 +648,42 @@ export default function ChatWorkspacePage() {
 
                     {/* Message Actions */}
                     <div className="flex flex-wrap items-center gap-1.5 px-1 text-[var(--text-tertiary)]">
-                      <button
-                        onClick={async () => {
-                          try {
-                            await navigator.clipboard.writeText(msg.content);
-                            setCopiedId(msg.id);
-                            toast("Copied answer", "success");
-                            setTimeout(() => setCopiedId(null), 1500);
-                          } catch {
-                            toast("Could not copy answer", "info");
+                      <LiquidGlassButton
+                        label="Share"
+                        icon={Share2}
+                        side="top"
+                        align="start"
+                        menuWidth={206}
+                        className="scale-[0.86] origin-left -ml-1.5"
+                        actions={[
+                          { id: "copy", label: "Copy answer", icon: Copy, done: "Copied" },
+                          { id: "citations", label: "Copy citations", icon: Quote, done: "Copied" },
+                        ]}
+                        onSelect={(id) => {
+                          if (id === "copy") {
+                            void navigator.clipboard
+                              .writeText(msg.content)
+                              .then(() => {
+                                setCopiedId(msg.id);
+                                toast("Copied answer", "success");
+                                setTimeout(() => setCopiedId(null), 1500);
+                              })
+                              .catch(() => toast("Could not copy answer", "info"));
+                          } else {
+                            const citations = (msg.citations || [])
+                              .map((c) => `[${c.citation_num}] ${c.document_name} · p.${c.page_number}`)
+                              .join("\n");
+                            if (!citations) {
+                              toast("No citations on this answer", "info");
+                              return;
+                            }
+                            void navigator.clipboard
+                              .writeText(citations)
+                              .then(() => toast("Copied citations", "success"))
+                              .catch(() => toast("Could not copy citations", "info"));
                           }
                         }}
-                        className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
-                      >
-                        {copiedId === msg.id ? <Check className="h-3.5 w-3.5 text-[var(--success)]" /> : <Copy className="h-3.5 w-3.5" />}
-                        Copy
-                      </button>
+                      />
                       {msg.id === conv.messages[conv.messages.length - 1]?.id && !streaming && (
                         <button
                           onClick={() => void handleSend(undefined, undefined, true)}
@@ -677,25 +700,22 @@ export default function ChatWorkspacePage() {
                         Save
                       </button>
                       <button
-                        onClick={() => handleFeedback(msg.id, 1)}
+                        onClick={() => setRatingMsgId(msg.id)}
                         className={cn(
-                          "rounded-lg p-1 hover:bg-[var(--bg-surface)]",
+                          "inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] hover:bg-[var(--bg-surface)] hover:text-[var(--accent)]",
                           msg.feedback === 1 && "text-[var(--success)]",
-                        )}
-                        aria-label="Helpful"
-                      >
-                        <ThumbsUp className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        onClick={() => handleFeedback(msg.id, -1)}
-                        className={cn(
-                          "rounded-lg p-1 hover:bg-[var(--bg-surface)]",
                           msg.feedback === -1 && "text-[var(--danger)]",
                         )}
-                        aria-label="Not helpful"
+                        aria-label="Rate answer"
                       >
-                        <ThumbsDown className="h-3.5 w-3.5" />
+                        <Sparkles className="h-3.5 w-3.5" />
+                        {msg.feedback != null ? "Rated" : "Rate"}
                       </button>
+                      {copiedId === msg.id && (
+                        <span className="inline-flex items-center gap-1 text-[11px] text-[var(--success)]">
+                          <Check className="h-3 w-3" /> Copied
+                        </span>
+                      )}
                       {msg.latency_ms != null && (
                         <span className="ml-auto tabular-nums text-[11px]">
                           {msg.model_name === "local-hybrid-rag" ? "Hybrid RAG" : msg.model_name} · {msg.latency_ms}ms
@@ -865,6 +885,26 @@ export default function ChatWorkspacePage() {
             })}
           </div>
         </div>
+      </ModalSheet>
+
+      {/* Helpful rating sheet */}
+      <ModalSheet
+        open={!!ratingMsgId}
+        onClose={() => setRatingMsgId(null)}
+        title="Rate this answer"
+        subtitle="Your feedback helps tune retrieval and answer quality."
+        maxWidth="max-w-xl"
+      >
+        {ratingMsgId && (
+          <HelpfulRating
+            question="Was this answer helpful?"
+            onSubmit={(feedback) => {
+              const msgId = ratingMsgId;
+              setRatingMsgId(null);
+              void handleFeedback(msgId, feedback.rating >= 4 ? 1 : -1);
+            }}
+          />
+        )}
       </ModalSheet>
 
       {/* Export Sheet */}

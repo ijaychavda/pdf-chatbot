@@ -18,7 +18,7 @@ export default function StudyPage() {
   return (
     <div className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-7 lg:px-8 space-y-5">
       <div>
-        <h1 className="text-[32px] sm:text-[36px] font-bold tracking-[-0.03em] leading-tight">Study Analytics</h1>
+        <h1 className="apple-title text-[34px] sm:text-[44px]">Study Analytics</h1>
         <p className="mt-0.5 text-[14px] text-[var(--text-secondary)]">Quiz trends, topic mastery, and your study streak.</p>
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
