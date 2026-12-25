@@ -200,12 +200,48 @@ def test_connection(
     settings = get_settings()
     kind = payload.kind
     if kind == "llm":
-        ok = bool(settings.llm_base_url and settings.llm_api_key and settings.llm_model)
+        if not (settings.llm_base_url and settings.llm_api_key and settings.llm_model):
+            return {
+                "ok": False,
+                "kind": kind,
+                "model": settings.llm_model or None,
+                "message": "Set base URL, API key, and model to enable the LLM provider.",
+            }
+        started = time.perf_counter()
+        try:
+            from openai import OpenAI
+
+            probe = OpenAI(
+                api_key=settings.llm_api_key,
+                base_url=settings.llm_base_url,
+                timeout=15.0,
+                max_retries=0,
+            )
+            response = probe.chat.completions.create(
+                model=settings.llm_model,
+                messages=[{"role": "user", "content": "Reply with OK."}],
+                temperature=0.0,
+                max_tokens=2,
+            )
+            preview = ""
+            if getattr(response, "choices", None):
+                preview = (getattr(response.choices[0].message, "content", None) or "").strip()[:40]
+        except Exception as exc:
+            latency_ms = int((time.perf_counter() - started) * 1000)
+            return {
+                "ok": False,
+                "kind": kind,
+                "model": settings.llm_model,
+                "latency_ms": latency_ms,
+                "message": f"LLM provider call failed: {redact_secrets(' '.join(str(exc).split()))[:240]}",
+            }
+        latency_ms = int((time.perf_counter() - started) * 1000)
         return {
-            "ok": ok,
+            "ok": True,
             "kind": kind,
-            "model": settings.llm_model or None,
-            "message": "LLM configuration looks complete." if ok else "Set base URL, API key, and model to enable the LLM provider.",
+            "model": settings.llm_model,
+            "latency_ms": latency_ms,
+            "message": f"LLM provider responded in {latency_ms} ms." + (f" Preview: {preview}" if preview else ""),
         }
     if kind == "embedding":
         base = settings.embedding_base_url or settings.llm_base_url

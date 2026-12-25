@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from types import SimpleNamespace
 
 import httpx
@@ -20,6 +21,7 @@ from app.services.embeddings import (
     stored_vector_dimension,
 )
 from app.services.ingestion import get_embedder as ingestion_get_embedder
+from app.services.llm import reset_llm
 from app.services.reranker import provider_ranking_url, rerank_chunks
 from app.services.retrieval import (
     RetrievalResult,
@@ -120,6 +122,107 @@ def test_provider_embedder_sends_nim_input_type_truncate_and_model_spec(monkeypa
     plain = ProviderEmbedder()
     assert plain.model_id == "provider:nvidia/nv-embedqa-e5-v5:4:plain-end"
     assert plain.model_id != embedder.model_id
+
+
+def test_provider_embedder_uses_redis_query_cache_across_instances(monkeypatch):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "embedding_base_url", "https://integrate.api.nvidia.com/v1")
+    monkeypatch.setattr(settings, "embedding_api_key", "nvapi-test-key")
+    monkeypatch.setattr(settings, "embedding_model", "nvidia/nv-embedqa-e5-v5")
+    monkeypatch.setattr(settings, "embedding_dim", 4)
+    monkeypatch.setattr(settings, "embedding_input_type", False)
+    monkeypatch.setattr(settings, "embedding_truncate", "")
+    monkeypatch.setattr(settings, "redis_url", "redis://cache.test:6379/0")
+
+    store: dict[str, str] = {}
+
+    class FakeRedis:
+        def ping(self):
+            return True
+
+        def get(self, key):
+            return store.get(key)
+
+        def set(self, key, value, ex=None):
+            store[key] = value
+            return True
+
+    fake_client = FakeRedis()
+    fake_redis = SimpleNamespace(Redis=SimpleNamespace(from_url=staticmethod(lambda *a, **k: fake_client)))
+    monkeypatch.setitem(sys.modules, "redis", fake_redis)
+    calls: list[dict] = []
+    monkeypatch.setattr(openai, "OpenAI", _make_fake_openai(calls, native_dim=4))
+
+    first = ProviderEmbedder()
+    vector = first.embed_query("what is the budget?")
+    assert len(calls) == 1
+
+    # A new process/embedder instance reuses the vector from Redis without calling the provider.
+    second = ProviderEmbedder()
+    assert second.embed_query("what is the budget?") == vector
+    assert len(calls) == 1
+    assert any(key.startswith("pdfchat:embed:query:provider:nvidia/nv-embedqa-e5-v5:4:plain:") for key in store)
+
+    second.embed_query("different question")
+    assert len(calls) == 2
+
+
+def test_llm_connection_probe_calls_provider_and_redacts_errors(client, monkeypatch):
+    admin, _ = _create_staff("admin")
+    keys = ["llm_base_url", "llm_api_key", "llm_model"]
+    calls: list[dict] = []
+    error: list[Exception | None] = [None]
+
+    class FakeCompletions:
+        def create(self, **kwargs):
+            calls.append(kwargs)
+            if error[0] is not None:
+                raise error[0]
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="OK"))])
+
+    class FakeOpenAI:
+        def __init__(self, *args, **kwargs):
+            self.chat = SimpleNamespace(completions=FakeCompletions())
+
+    try:
+        res = admin.patch(
+            "/api/v1/admin/settings",
+            json={
+                "values": {
+                    "llm_base_url": "https://integrate.api.nvidia.com/v1",
+                    "llm_api_key": "nvapi-test-key",
+                    "llm_model": "meta/llama-3.3-70b-instruct",
+                }
+            },
+            headers=headers(admin),
+        )
+        assert res.status_code == 200, res.text
+        monkeypatch.setattr(openai, "OpenAI", FakeOpenAI)
+        probe = admin.post(
+            "/api/v1/admin/settings/test-connection", json={"kind": "llm"}, headers=headers(admin)
+        )
+        assert probe.status_code == 200, probe.text
+        data = probe.json()
+        assert data["ok"] is True
+        assert data["model"] == "meta/llama-3.3-70b-instruct"
+        assert "LLM provider responded" in data["message"]
+        assert calls[0]["model"] == "meta/llama-3.3-70b-instruct"
+
+        error[0] = RuntimeError("401 unauthorized key nvapi-test-key")
+        failed = admin.post(
+            "/api/v1/admin/settings/test-connection", json={"kind": "llm"}, headers=headers(admin)
+        )
+        assert failed.status_code == 200
+        assert failed.json()["ok"] is False
+        assert "nvapi-test-key" not in failed.json()["message"]
+    finally:
+        with SessionLocal() as db:
+            db.query(SystemSetting).filter(SystemSetting.key.in_(keys)).delete(synchronize_session=False)
+            db.commit()
+            invalidate_cache()
+            apply_runtime_overrides(db)
+        reset_llm()
+        reset_embedder()
 
 
 def test_provider_embedder_dimensions_fallback_and_dimension_guard(monkeypatch):

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Document, Page, pdfjs } from "react-pdf";
 import "react-pdf/dist/Page/AnnotationLayer.css";
 import "react-pdf/dist/Page/TextLayer.css";
@@ -17,6 +17,66 @@ import {
 import type { PdfDocument } from "@/lib/types";
 
 pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
+
+function PdfPage({
+  pageNumber,
+  width,
+  containerRef,
+}: {
+  pageNumber: number;
+  width: number;
+  containerRef: React.RefObject<HTMLDivElement | null>;
+}) {
+  const holderRef = useRef<HTMLDivElement>(null);
+  const [mounted, setMounted] = useState(false);
+
+  useEffect(() => {
+    const el = holderRef.current;
+    const root = containerRef.current;
+    if (!el) return;
+    if (!root || typeof IntersectionObserver === "undefined") {
+      setMounted(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setMounted(true);
+          observer.disconnect();
+        }
+      },
+      { root, rootMargin: "900px 0px" },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [containerRef]);
+
+  return (
+    <div
+      ref={holderRef}
+      data-pdf-page={pageNumber}
+      className="flex w-full shrink-0 justify-center"
+    >
+      {mounted ? (
+        <div className="overflow-hidden rounded-[14px] border border-[var(--separator)] bg-white shadow-[0_8px_28px_rgba(0,0,0,0.12)]">
+          <Page
+            pageNumber={pageNumber}
+            width={width}
+            renderTextLayer={true}
+            renderAnnotationLayer={true}
+          />
+        </div>
+      ) : (
+        <div
+          className="flex animate-pulse items-center justify-center rounded-[14px] border border-[var(--separator)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-tertiary)]"
+          style={{ width, height: Math.round(width * 1.294) }}
+        >
+          Page {pageNumber}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function PdfViewer({
   documents,
@@ -39,6 +99,10 @@ export function PdfViewer({
   const [scale, setScale] = useState<number>(1.0);
   const [containerWidth, setContainerWidth] = useState<number>(480);
   const containerRef = useRef<HTMLDivElement>(null);
+  const scrollDrivenRef = useRef<number | null>(null);
+  const reduceMotion =
+    typeof window !== "undefined" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   useEffect(() => {
     const el = containerRef.current;
@@ -61,6 +125,70 @@ export function PdfViewer({
 
   const activeDoc = documents.find((d) => d.id === activeDocId) || documents[0];
   const renderWidth = Math.min(820, Math.max(240, Math.floor(containerWidth * scale)));
+  const pageNumbers = useMemo(
+    () => Array.from({ length: Math.max(1, numPages) }, (_, index) => index + 1),
+    [numPages],
+  );
+  const currentPage = Math.min(Math.max(1, activePage), numPages);
+
+  const scrollToPage = useCallback((page: number, behavior: ScrollBehavior = "smooth") => {
+    const container = containerRef.current;
+    const target = container?.querySelector<HTMLElement>(`[data-pdf-page="${page}"]`);
+    if (!container || !target) return;
+    const top =
+      target.getBoundingClientRect().top -
+      container.getBoundingClientRect().top +
+      container.scrollTop -
+      16;
+    container.scrollTo({ top: Math.max(0, top), behavior });
+  }, []);
+
+  // Scroll the active page into view when it changes from outside the scroll container
+  // (citation jump, prev/next buttons, or document switch).
+  useEffect(() => {
+    if (scrollDrivenRef.current === currentPage) {
+      scrollDrivenRef.current = null;
+      return;
+    }
+    scrollToPage(currentPage, reduceMotion ? "auto" : "smooth");
+  }, [currentPage, numPages, scrollToPage, reduceMotion]);
+
+  // Keep the page indicator in sync while the user scrolls through the continuous pages.
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    let frame = 0;
+
+    const onScroll = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const pages = Array.from(container.querySelectorAll<HTMLElement>("[data-pdf-page]"));
+        if (!pages.length) return;
+        const containerTop = container.getBoundingClientRect().top;
+        let nearest = 1;
+        let bestDistance = Number.POSITIVE_INFINITY;
+        for (const el of pages) {
+          const rect = el.getBoundingClientRect();
+          if (rect.bottom <= containerTop + 24) continue;
+          const distance = Math.abs(rect.top - containerTop - 16);
+          if (distance < bestDistance) {
+            bestDistance = distance;
+            nearest = Number(el.dataset.pdfPage || "1");
+          }
+        }
+        if (nearest !== activePage) {
+          scrollDrivenRef.current = nearest;
+          onChangePage(nearest);
+        }
+      });
+    };
+
+    container.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      container.removeEventListener("scroll", onScroll);
+      cancelAnimationFrame(frame);
+    };
+  }, [activePage, onChangePage]);
 
   if (!documents.length || !activeDocId) {
     return (
@@ -85,6 +213,7 @@ export function PdfViewer({
           onChange={(e) => {
             onChangeDoc(e.target.value);
             onChangePage(1);
+            containerRef.current?.scrollTo({ top: 0 });
           }}
           className="min-w-0 max-w-[200px] flex-1 truncate rounded-xl bg-[var(--bg-secondary)] px-2.5 py-1.5 text-[12.5px] font-semibold border border-[var(--separator)] outline-none focus:border-[var(--accent)]"
           aria-label="Switch PDF document"
@@ -98,19 +227,19 @@ export function PdfViewer({
 
         <div className="flex items-center gap-1">
           <button
-            onClick={() => onChangePage(Math.max(1, activePage - 1))}
-            disabled={activePage <= 1}
+            onClick={() => onChangePage(Math.max(1, currentPage - 1))}
+            disabled={currentPage <= 1}
             className="flex h-7.5 w-7.5 items-center justify-center rounded-lg hover:bg-[var(--bg-secondary)] disabled:opacity-35"
             aria-label="Previous page"
           >
             <ChevronLeft className="h-4 w-4" />
           </button>
           <span className="tabular-nums min-w-[46px] text-center text-[12px] font-semibold text-[var(--text-secondary)]">
-            {activePage} / {numPages}
+            {currentPage} / {numPages}
           </span>
           <button
-            onClick={() => onChangePage(Math.min(numPages, activePage + 1))}
-            disabled={activePage >= numPages}
+            onClick={() => onChangePage(Math.min(numPages, currentPage + 1))}
+            disabled={currentPage >= numPages}
             className="flex h-7.5 w-7.5 items-center justify-center rounded-lg hover:bg-[var(--bg-secondary)] disabled:opacity-35"
             aria-label="Next page"
           >
@@ -153,7 +282,7 @@ export function PdfViewer({
           <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
           <div className="min-w-0 flex-1">
             <p className="font-semibold text-[var(--accent)]">
-              Cited passage · {activeDoc?.title} (p.{activePage})
+              Cited passage · {activeDoc?.title} (p.{currentPage})
             </p>
             <p className="mt-0.5 line-clamp-3 leading-relaxed text-[var(--text-primary)]">
               &ldquo;{highlightSnippet}&rdquo;
@@ -167,19 +296,23 @@ export function PdfViewer({
         </div>
       )}
 
-      {/* PDF Canvas */}
-      <div ref={containerRef} className="flex-1 overflow-auto p-4 flex justify-center">
+      {/* Continuous multi-page PDF canvas */}
+      <div ref={containerRef} className="flex-1 overflow-auto p-4">
         {fileObj && (
           <Document
+            key={activeDocId}
             file={fileObj}
-            onLoadSuccess={({ numPages: np }) => setNumPages(np)}
+            onLoadSuccess={({ numPages: total }) => {
+              setNumPages(total);
+              if (activePage > total) onChangePage(total);
+            }}
             loading={
-              <div className="flex h-96 w-full max-w-md items-center justify-center rounded-2xl bg-[var(--bg-surface)] border border-[var(--separator)] text-[13px] text-[var(--text-tertiary)] animate-pulse">
-                Rendering PDF page...
+              <div className="mx-auto flex h-96 w-full max-w-md items-center justify-center rounded-2xl bg-[var(--bg-surface)] border border-[var(--separator)] text-[13px] text-[var(--text-tertiary)] animate-pulse">
+                Rendering PDF pages...
               </div>
             }
             error={
-              <div className="flex h-64 w-full max-w-md flex-col items-center justify-center rounded-2xl bg-[var(--bg-surface)] border border-[var(--separator)] p-6 text-center">
+              <div className="mx-auto flex h-64 w-full max-w-md flex-col items-center justify-center rounded-2xl bg-[var(--bg-surface)] border border-[var(--separator)] p-6 text-center">
                 <p className="text-[14px] font-semibold">Preview unavailable</p>
                 <a
                   href={`/api/v1/documents/${activeDocId}/file`}
@@ -192,13 +325,15 @@ export function PdfViewer({
               </div>
             }
           >
-            <div className="overflow-hidden rounded-[14px] bg-white shadow-[0_8px_28px_rgba(0,0,0,0.12)] border border-[var(--separator)]">
-              <Page
-                pageNumber={Math.min(Math.max(1, activePage), numPages)}
-                width={renderWidth}
-                renderTextLayer={true}
-                renderAnnotationLayer={true}
-              />
+            <div className="mx-auto flex w-full flex-col items-center gap-4 pb-8">
+              {pageNumbers.map((pageNumber) => (
+                <PdfPage
+                  key={pageNumber}
+                  pageNumber={pageNumber}
+                  width={renderWidth}
+                  containerRef={containerRef}
+                />
+              ))}
             </div>
           </Document>
         )}
