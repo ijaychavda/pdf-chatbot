@@ -1615,7 +1615,7 @@ export async function getPublicShare(
   if (!res.ok) {
     let message = "This share link could not be opened.";
     try {
-      const data = await res.json();
+      const data = (await res.json()) as { detail?: unknown } | null;
       if (typeof data?.detail === "string") message = data.detail;
     } catch {
       // ignore

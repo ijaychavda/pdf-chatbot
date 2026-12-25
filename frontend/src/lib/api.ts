@@ -69,7 +69,7 @@ function prepareHeaders(init: RequestInit, method: string): Headers {
 async function errorFromResponse(res: Response): Promise<ApiError> {
   let msg = `Request failed (${res.status})`;
   try {
-    const data = await res.json();
+    const data = (await res.json()) as { detail?: unknown; message?: unknown } | null;
     if (typeof data?.detail === "string") {
       msg = data.detail;
     } else if (Array.isArray(data?.detail)) {
@@ -246,7 +246,7 @@ export async function streamChatMessage(
   if (!res.ok || !res.body) {
     let errText = `Stream error (${res.status})`;
     try {
-      const data = await res.json();
+      const data = (await res.json()) as { detail?: unknown; message?: unknown } | null;
       if (typeof data?.detail === "string") errText = data.detail;
     } catch {
       // ignore

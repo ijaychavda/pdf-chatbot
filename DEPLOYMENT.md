@@ -199,6 +199,39 @@ npm start
 
 Set environment variables in `backend/.env` and `frontend/.env.local` as needed.
 
+## Cloudflare Workers + GitHub Actions CI/CD
+
+The `frontend/` Next.js app is configured to deploy to **Cloudflare Workers** via `vinext` ([frontend/cloudflare.config.ts](frontend/cloudflare.config.ts) and [frontend/vite.config.ts](frontend/vite.config.ts)) with Workers Logs, Traces, and query-string redaction enabled.
+
+Because `backend/` depends on native system packages (PyMuPDF, pdfplumber, Tesseract OCR, Argon2) and persistent database/file storage, host `backend/` using Docker ([backend/Dockerfile](backend/Dockerfile) / [docker-compose.yml](docker-compose.yml)) on a container platform (or Cloudflare Containers on a Workers Paid plan) and point `API_PROXY_TARGET` at its public HTTPS URL.
+
+### Local Cloudflare commands
+
+```bash
+cd frontend
+npx cf auth login
+npm run build:vinext
+npm run deploy:vinext
+```
+
+### GitHub Actions CI/CD (`.github/workflows/ci-cd.yml`)
+
+Every push / pull request to `main` runs:
+1. `backend-tests` — Python 3.12 + `pytest -q -p no:cacheprovider --disable-warnings`
+2. `frontend-checks` — Node 22 + `npm ci` + `npx cf workers types` + `npx tsc --noEmit --incremental false` + `npm run build:vinext`
+3. `deploy-cloudflare` — on push to `main` (or manual `workflow_dispatch`), runs `npm run deploy:vinext` once these repository secrets are configured:
+
+| Secret | Required | Purpose |
+| --- | --- | --- |
+| `CLOUDFLARE_API_TOKEN` | Yes (for deploy) | Cloudflare API token with Workers deploy permission |
+| `CLOUDFLARE_ACCOUNT_ID` | Yes (for deploy) | Target Cloudflare Account ID |
+| `API_PROXY_TARGET` | Recommended | Public HTTPS URL of your deployed FastAPI backend (e.g. `https://api.example.com`) |
+| `NEXT_PUBLIC_FIREBASE_*` | Optional | Same Firebase Web SDK values from `frontend/.env.local` |
+
+Remember to add your deployed `*.workers.dev` (or custom) domain to:
+- Backend `CORS_ORIGINS` and `FRONTEND_URL` (with `COOKIE_SECURE=true`)
+- Firebase Console → Authentication → Settings → **Authorized domains** (domain only, no `https://`)
+
 ## Tests
 
 ```bash
