@@ -135,6 +135,9 @@ cd frontend
 npm run typecheck
 ```
 
+- **Testing**: see [docs/PROJECT_SKILLS_AND_MCP.md](docs/PROJECT_SKILLS_AND_MCP.md) for project skills and MCP setup.
+- **NVIDIA NIM / Redis**: set `LLM_*`, `EMBEDDING_*`, `RERANKER_*` for NIM; set `REDIS_URL` + `INGESTION_MODE=redis` for shared queue/rate limits/cache. See [DEPLOYMENT.md](DEPLOYMENT.md).
+
 ## Known limitations
 
 - Google OAuth is scaffolded but not wired end-to-end; Apple sign-in returns 501.

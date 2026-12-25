@@ -76,6 +76,44 @@ Set `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `EMBEDDING_BASE_URL`, `EMBEDDING
 
 For optional neural local embeddings/reranker, install `sentence-transformers` in the API image and set `EMBEDDING_BACKEND=local_model` with `LOCAL_EMBEDDING_MODEL`, or `RERANKER_ENABLED=true` with `RERANKER_MODEL`.
 
+### NVIDIA NIM chat model (LLM)
+
+The chat generator uses the OpenAI-compatible protocol, so NVIDIA NIM works with the standard `LLM_*` variables:
+
+```dotenv
+LLM_BASE_URL=https://integrate.api.nvidia.com/v1
+LLM_API_KEY=nvapi-xxxxxxxxxxxxxxxx
+LLM_MODEL=meta/llama-3.3-70b-instruct
+```
+
+Use the same key for embeddings and reranker if you want all three stages on NIM. Model IDs depend on the NIM version — list them from `GET <base>/v1/models` (for example `meta/llama-3.3-70b-instruct`, `nvidia/llama-3.1-nemotron-70b-instruct`). Run **Admin → AI & Plans → Test llm** after configuring; it makes a real minimal chat-completion call and reports latency or a redacted error. If the provider fails or streams partially, the API falls back to the local extractive answer instead of failing the chat.
+
+Workflow reference:
+
+```
+Upload PDF -> parse/chunk -> embed chunks (NIM embeddings) -> vector DB (SQLite or Postgres/pgvector)
+  -> query -> hybrid retrieve (dense + keyword RRF) -> optional NIM reranker
+  -> NIM chat completion (streamed SSE, grounded prompt) -> cited response
+```
+
+### Redis for speed and reliability
+
+Redis is optional but recommended for production or multiple API workers. The project uses it for:
+
+- **Ingestion queue**: `INGESTION_MODE=redis` with `REDIS_URL` distributes indexing jobs via `pdfchat:ingestion:queue`; jobs are persisted and interrupted documents are re-queued on startup. Falls back to the thread pool automatically if Redis is unreachable.
+- **Shared rate limiting**: sliding-window limits work across all API workers when `REDIS_URL` is set.
+- **Provider query-embedding cache**: NIM embedding responses are cached in Redis (`pdfchat:embed:query:...`, 7-day TTL) keyed by model spec + query hash, so repeated queries across workers skip provider calls. The in-process LRU still works if Redis is down.
+
+Local enablement:
+
+```bash
+redis-server --daemonize yes            # or: brew services start redis
+export REDIS_URL=redis://127.0.0.1:6379/0
+export INGESTION_MODE=redis
+```
+
+Docker Compose already sets `REDIS_URL` and `INGESTION_MODE=redis`.
+
 ### NVIDIA NIM embeddings and reranker
 
 NIM exposes an OpenAI-compatible `/v1/embeddings` API, so the existing provider embedder can use it. Retrieval-tuned NIM models (for example `nvidia/nv-embedqa-e5-v5`, `nvidia/llama-nemotron-embed-1b-v2`) are asymmetric: documents must be embedded as `passage` and queries as `query`. Set `EMBEDDING_INPUT_TYPE=true` and, for models with a token limit, `EMBEDDING_TRUNCATE=END`:

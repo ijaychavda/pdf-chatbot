@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import math
 import re
@@ -154,6 +155,9 @@ class ProviderEmbedder:
         self._lock = threading.Lock()
         self.native_dim: int | None = None
         self._query_cache: OrderedDict[tuple[str, str], list[float]] = OrderedDict()
+        self._redis: Any = None
+        self._redis_disabled_until = 0.0
+        self._redis_warned = False
 
     @property
     def dimensions_supported(self) -> bool:
@@ -209,6 +213,66 @@ class ProviderEmbedder:
             results.extend(self._create(batch, input_type="passage"))
         return results
 
+    def _query_cache_key(self, query: str) -> str:
+        digest = hashlib.sha256(query.encode("utf-8")).hexdigest()[:32]
+        return f"pdfchat:embed:query:{self.model_id}:{digest}"
+
+    def _redis_client(self):
+        url = getattr(get_settings(), "redis_url", "")
+        if not url:
+            return None
+        if self._redis is not None:
+            return self._redis
+        if time.monotonic() < self._redis_disabled_until:
+            return None
+        try:
+            import redis  # type: ignore[import-not-found]
+
+            client = redis.Redis.from_url(
+                url,
+                socket_connect_timeout=0.3,
+                socket_timeout=0.5,
+                decode_responses=True,
+            )
+            client.ping()
+            self._redis = client
+            return client
+        except Exception:
+            self._redis_disabled_until = time.monotonic() + 30.0
+            if not self._redis_warned:
+                logger.info("Redis query-embedding cache unavailable; using in-process cache only.")
+                self._redis_warned = True
+            return None
+
+    def _redis_cached_query(self, query: str) -> list[float] | None:
+        client = self._redis_client()
+        if client is None:
+            return None
+        try:
+            raw = client.get(self._query_cache_key(query))
+            if not raw:
+                return None
+            vector = [float(value) for value in json.loads(raw)]
+            return vector if len(vector) == self.dim else None
+        except Exception:
+            self._redis = None
+            self._redis_disabled_until = time.monotonic() + 30.0
+            return None
+
+    def _redis_store_query(self, query: str, vector: list[float]) -> None:
+        client = self._redis_client()
+        if client is None:
+            return
+        try:
+            client.set(
+                self._query_cache_key(query),
+                json.dumps(vector, separators=(",", ":")),
+                ex=7 * 24 * 3600,
+            )
+        except Exception:
+            self._redis = None
+            self._redis_disabled_until = time.monotonic() + 30.0
+
     def embed_query(self, text: str) -> list[float]:
         query = text if text and text.strip() else "(empty)"
         key = (self.model_id, query)
@@ -217,11 +281,17 @@ class ProviderEmbedder:
             if cached is not None:
                 self._query_cache.move_to_end(key)
                 return list(cached)
+        shared = self._redis_cached_query(query)
+        if shared is not None:
+            with self._lock:
+                self._query_cache[key] = list(shared)
+            return shared
         vector = self._create([query], input_type="query")[0]
         with self._lock:
             self._query_cache[key] = list(vector)
             while len(self._query_cache) > 256:
                 self._query_cache.popitem(last=False)
+        self._redis_store_query(query, vector)
         return vector
 
 
