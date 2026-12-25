@@ -17,6 +17,7 @@ from __future__ import annotations
 import random
 import re
 import uuid
+from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Iterable, Sequence
 
@@ -60,6 +61,12 @@ class TermItem:
     topic: str
 
 
+@dataclass
+class TermPool:
+    answers: list[str]
+    distractors: list[str]
+
+
 # --------------------------------------------------------------------------- regexes
 
 _MONEY_RE = re.compile(r"\$\s?\d[\d,]*(?:\.\d+)?(?:\s*(?:million|billion|thousand))?", re.I)
@@ -70,7 +77,7 @@ _DURATION_RE = re.compile(
 )
 _DATE_RE = re.compile(
     r"\b(?:January|February|March|April|May|June|July|August|September|October|November|December)"
-    r"\s+\d{1,2},\s+\d{4}\b"
+    r"\s+(?:\d{1,2},\s+)?\d{4}\b"
 )
 _TIME_RE = re.compile(
     r"\b\d{1,2}:\d{2}\s*(?:a\.m\.|p\.m\.)?(?:\s+to\s+\d{1,2}:\d{2}\s*(?:a\.m\.|p\.m\.)?)?(?:\s+local\s+time)?",
@@ -101,6 +108,20 @@ _ABBREVIATIONS = (
 
 _CAP_PHRASE_RE = re.compile(r"\b([A-Z][A-Za-z0-9.-]+(?:\s+[A-Z][A-Za-z0-9.-]+)+)\b")
 _LONG_WORD_RE = re.compile(r"\b([A-Za-z][a-z]{6,})\b")
+_PROPER_WORD_RE = re.compile(r"\b([A-Z][a-z]{2,})\b")
+_ACRONYM_RE = re.compile(r"\b([A-Z]{2,6})\b")
+
+_LEADING_DETERMINERS = {"the", "a", "an", "this", "that", "these", "those", "our", "its", "their"}
+_CALENDAR_WORDS = {
+    "january", "february", "march", "april", "may", "june", "july", "august",
+    "september", "october", "november", "december", "monday", "tuesday", "wednesday",
+    "thursday", "friday", "saturday", "sunday",
+}
+_PROPER_SKIP = _CALENDAR_WORDS | _LEADING_DETERMINERS
+_ACRONYM_SKIP = {
+    "the", "and", "for", "but", "not", "you", "all", "any", "are", "was", "has",
+    "its", "our", "who", "how", "why", "can", "may", "one", "two", "ii", "iii", "iv",
+}
 
 _STOP_PHRASE_STARTERS = {
     "the", "this", "these", "those", "a", "an", "and", "or", "but", "for", "with", "to", "of",
@@ -229,7 +250,13 @@ def _fact_key(document_title: str, page: int, start: int, text: str) -> str:
     return f"fact|{document_title}|{page}|{start}|{text.lower()}"
 
 
-def _build_fact_items(chunks: Sequence[SourceChunk]) -> list[FactItem]:
+def _build_fact_items(
+    chunks: Sequence[SourceChunk],
+    *,
+    max_per_sentence: int = 2,
+    max_same_kind: int = 1,
+    min_sentence_len: int = 45,
+) -> list[FactItem]:
     items: list[FactItem] = []
     seen_fact_text: set[str] = set()
     for chunk in chunks:
@@ -237,14 +264,15 @@ def _build_fact_items(chunks: Sequence[SourceChunk]) -> list[FactItem]:
         topic = _title_topic(chunk.section_title, doc_title)
         for sentence in _split_sentences(chunk.content):
             sentence = _strip_sentence(sentence)
-            if not (45 <= len(sentence) <= 340):
+            if not (min_sentence_len <= len(sentence) <= 340):
                 continue
             facts = _find_facts(sentence)
-            # At most two different-kind facts per sentence to avoid redundancy.
-            used_kinds: set[str] = set()
+            counts: Counter[str] = Counter()
             per_sentence = 0
             for kind, match in facts:
-                if kind in used_kinds and per_sentence >= 1:
+                if per_sentence >= max_per_sentence:
+                    break
+                if counts[kind] >= max_same_kind:
                     continue
                 start, end = match.span()
                 fact_text = match.group(0).strip()
@@ -265,10 +293,8 @@ def _build_fact_items(chunks: Sequence[SourceChunk]) -> list[FactItem]:
                         topic=topic,
                     )
                 )
-                used_kinds.add(kind)
+                counts[kind] += 1
                 per_sentence += 1
-                if per_sentence >= 2:
-                    break
     return items
 
 
@@ -467,7 +493,7 @@ def _time_distractors(fact_text: str, rng: random.Random) -> list[str]:
 def _date_distractors(fact_text: str, rng: random.Random) -> list[str]:
     match = re.match(
         r"^(January|February|March|April|May|June|July|August|September|October|November|December)"
-        r"\s+(\d{1,2}),\s+(\d{4})$",
+        r"\s+(?:(\d{1,2}),\s+)?(\d{4})$",
         fact_text,
     )
     if not match:
@@ -478,20 +504,33 @@ def _date_distractors(fact_text: str, rng: random.Random) -> list[str]:
     ]
     month_name, day_raw, year_raw = match.group(1), match.group(2), match.group(3)
     month_idx = months.index(month_name)
-    day = int(day_raw)
+    day = int(day_raw) if day_raw else None
     year = int(year_raw)
 
-    def fmt(month_i: int, d: int, y: int) -> str:
-        return f"{months[month_i % 12]} {max(1, min(28, d))}, {y}"
+    def fmt(month_i: int, d: int | None, y: int) -> str:
+        month = months[month_i % 12]
+        if d is None:
+            return f"{month} {y}"
+        return f"{month} {max(1, min(28, d))}, {y}"
 
-    candidates = [
-        fmt(month_idx, day, year - 1),
-        fmt(month_idx, day, year + 1),
-        fmt(month_idx + 1, day, year),
-        fmt(month_idx - 1, day, year),
-        fmt(month_idx, day + 7, year),
-        fmt(month_idx, day - 7, year),
-    ]
+    if day is None:
+        candidates = [
+            fmt(month_idx, day, year - 1),
+            fmt(month_idx, day, year + 1),
+            fmt(month_idx + 1, day, year),
+            fmt(month_idx - 1, day, year),
+            fmt(month_idx + 2, day, year),
+            fmt(month_idx - 2, day, year),
+        ]
+    else:
+        candidates = [
+            fmt(month_idx, day, year - 1),
+            fmt(month_idx, day, year + 1),
+            fmt(month_idx + 1, day, year),
+            fmt(month_idx - 1, day, year),
+            fmt(month_idx, day + 7, year),
+            fmt(month_idx, day - 7, year),
+        ]
     out: list[str] = []
     for candidate in candidates:
         if candidate.lower() != fact_text.lower() and candidate not in out:
@@ -502,30 +541,42 @@ def _date_distractors(fact_text: str, rng: random.Random) -> list[str]:
 # --------------------------------------------------------------------------- term extraction
 
 
-def _build_term_pools(chunks: Sequence[SourceChunk]) -> dict[str, list[str]]:
+def _is_sentence_start(text: str, start: int) -> bool:
+    prefix = text[:start].rstrip().rstrip("\"')]")
+    return not prefix or prefix[-1] in ".!?:;\n"
+
+
+def _build_term_pools(
+    chunks: Sequence[SourceChunk], *, fallback: bool = False
+) -> dict[str, TermPool]:
     """Extract candidate key terms (proper phrases + frequent long words) per document."""
     text_by_doc: dict[str, str] = {}
     for chunk in chunks:
         title = (chunk.document_title or "Document").strip()
         text_by_doc[title] = text_by_doc.get(title, "") + "\n" + _clean_chunk_text(chunk.content)
 
-    pools: dict[str, list[str]] = {}
+    pools: dict[str, TermPool] = {}
     for title, text in text_by_doc.items():
         counts: dict[str, int] = {}
         display: dict[str, str] = {}
+        phrase_spans: list[tuple[int, int]] = []
 
         for match in _CAP_PHRASE_RE.finditer(text):
-            phrase = re.sub(r"\s+", " ", match.group(1)).strip().strip(".,;:")
+            words = re.sub(r"\s+", " ", match.group(1)).strip().strip(".,;:").split()
+            while len(words) > 1 and words[0].lower() in _LEADING_DETERMINERS:
+                words = words[1:]
+            phrase = " ".join(words)
             if len(phrase) < 5 or len(phrase) > 60:
                 continue
-            words = phrase.split()
-            if words[0].lower() in _STOP_PHRASE_STARTERS:
+            lower_words = [w.lower() for w in words]
+            if lower_words[0] in _STOP_PHRASE_STARTERS:
                 continue
-            if all(w.lower() in _STOP_PHRASE_STARTERS for w in words):
+            if all(w in _STOP_PHRASE_STARTERS or w in _STOP_TERMS for w in lower_words):
                 continue
             key = phrase.lower()
             counts[key] = counts.get(key, 0) + 3
             display.setdefault(key, phrase)
+            phrase_spans.append(match.span())
 
         for match in _LONG_WORD_RE.finditer(text):
             word = match.group(1)
@@ -535,31 +586,97 @@ def _build_term_pools(chunks: Sequence[SourceChunk]) -> dict[str, list[str]]:
             counts[low] = counts.get(low, 0) + 1
             display.setdefault(low, word)
 
+        if fallback:
+            # Tiny docs rarely repeat terms; proper nouns, acronyms and distinctive
+            # single words keep key-term questions possible without inventing facts.
+            def inside_phrase(start: int, end: int) -> bool:
+                return any(start < p_end and end > p_start for p_start, p_end in phrase_spans)
+
+            for pattern, skip in ((_PROPER_WORD_RE, _PROPER_SKIP), (_ACRONYM_RE, _ACRONYM_SKIP)):
+                for match in pattern.finditer(text):
+                    raw = match.group(1)
+                    low = raw.lower()
+                    if low in skip or low in _STOP_TERMS or low in _STOP_PHRASE_STARTERS:
+                        continue
+                    if inside_phrase(match.start(), match.end()):
+                        continue
+                    if pattern is _PROPER_WORD_RE and _is_sentence_start(text, match.start()):
+                        continue
+                    counts[low] = counts.get(low, 0) + 2
+                    display.setdefault(low, raw)
+
+        min_len = 3 if fallback else 6
         ranked = sorted(
-            ((key, cnt) for key, cnt in counts.items() if cnt >= 2 and len(key) >= 6),
+            ((key, cnt) for key, cnt in counts.items() if cnt >= 2 and len(key) >= min_len),
             key=lambda kv: (-kv[1], -len(kv[0])),
         )
-        pools[title] = [display[key] for key, _ in ranked[:40]]
+        answers = [display[key] for key, _ in ranked[:40]]
+        answer_keys = {key for key, _ in ranked[:40]}
+
+        if fallback and not answers:
+            promoted = sorted(
+                (key for key in counts if len(key) >= 6),
+                key=lambda key: (-counts[key], -len(key)),
+            )[:12]
+            answers = [display[key] for key in promoted]
+            answer_keys.update(promoted)
+
+        extras: list[str] = []
+        if fallback:
+            extra_pairs = sorted(
+                ((key, cnt) for key, cnt in counts.items() if key not in answer_keys and len(key) >= 5),
+                key=lambda kv: (-len(kv[0]), -kv[1]),
+            )
+            extras = [display[key] for key, _ in extra_pairs[:40]]
+
+        pools[title] = TermPool(answers=answers, distractors=extras)
 
     return pools
 
 
+def _combined_term_pool(item: TermItem, term_pools: dict[str, TermPool]) -> list[str]:
+    """Build an MCQ option pool: same-doc terms first, then other selected docs."""
+    pool = term_pools.get(item.document_title)
+    candidates = [*(pool.answers if pool else []), *(pool.distractors if pool else [])]
+    if len(candidates) < 4:
+        for title, other in term_pools.items():
+            if title == item.document_title:
+                continue
+            candidates.extend(other.answers)
+            candidates.extend(other.distractors)
+            if len(candidates) >= 12:
+                break
+    seen: set[str] = set()
+    unique: list[str] = []
+    for term in candidates:
+        key = term.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(term)
+    return unique
+
+
 def _build_term_items(
-    chunks: Sequence[SourceChunk], term_pools: dict[str, list[str]]
+    chunks: Sequence[SourceChunk],
+    term_pools: dict[str, TermPool],
+    *,
+    min_sentence_len: int = 55,
 ) -> list[TermItem]:
     items: list[TermItem] = []
     seen: set[str] = set()
     for chunk in chunks:
         doc_title = (chunk.document_title or "Document").strip()
-        pool = term_pools.get(doc_title, [])
-        if len(pool) < 4:
+        pool_entry = term_pools.get(doc_title)
+        pool = pool_entry.answers if pool_entry else []
+        if not pool:
             continue
         topic = _title_topic(chunk.section_title, doc_title)
         pool_lower = [(t, t.lower()) for t in pool]
 
         for sentence in _split_sentences(chunk.content):
             sentence = _strip_sentence(sentence)
-            if not (55 <= len(sentence) <= 300):
+            if not (min_sentence_len <= len(sentence) <= 300):
                 continue
             matches: list[tuple[int, str, str]] = []  # (len, term, masked)
             for term, term_low in pool_lower:
@@ -950,6 +1067,16 @@ def generate_quiz(
     term_pools = _build_term_pools(chunks)
     term_items = _build_term_items(chunks, term_pools)
 
+    # Small selections: mine extra numeric spans and proper nouns so a one- or
+    # two-sentence document still yields a usable set of questions.
+    if len(fact_items) + len(term_items) < question_count:
+        fact_items = _build_fact_items(
+            chunks, max_per_sentence=4, max_same_kind=3, min_sentence_len=25
+        )
+    if len(fact_items) + len(term_items) < question_count:
+        term_pools = _build_term_pools(chunks, fallback=True)
+        term_items = _build_term_items(chunks, term_pools, min_sentence_len=25)
+
     # Pools of same-kind fact texts for authentic distractors.
     fact_texts_by_kind: dict[str, list[str]] = {}
     for it in fact_items:
@@ -993,7 +1120,13 @@ def generate_quiz(
                     if item.key in used_keys:
                         continue
                     q_difficulty = next_difficulty(len(selected))
-                    stem_key = item.masked.lower()
+                    # True/False shows the full statement, so two facts from one
+                    # sentence would produce identical or near-identical prompts.
+                    stem_key = (
+                        f"tf|{item.sentence.lower()}"
+                        if maker_name == "true_false"
+                        else item.masked.lower()
+                    )
                     if stem_key in used_stems:
                         continue
                     if maker_name == "mcq":
@@ -1034,7 +1167,7 @@ def generate_quiz(
                     if stem_key in used_stems:
                         continue
                     if maker_name == "mcq":
-                        q = _make_term_mcq(item, q_difficulty, rng, term_pools.get(item.document_title, []))
+                        q = _make_term_mcq(item, q_difficulty, rng, _combined_term_pool(item, term_pools))
                     else:
                         q = _make_term_short(item, q_difficulty, rng)
                     if q is None:
@@ -1048,17 +1181,42 @@ def generate_quiz(
 
     counts = _allocate_counts(question_count, question_type)
 
-    # Primary pass: requested types.
-    if counts.get("mcq", 0) > 0:
-        before = len(selected)
-        take_from_facts(counts["mcq"], "mcq")
-        take_from_terms(counts["mcq"] - (len(selected) - before), "mcq")
-    if counts.get("true_false", 0) > 0:
-        take_from_facts(counts["true_false"], "true_false")
-    if counts.get("short_answer", 0) > 0:
-        before = len(selected)
-        take_from_facts(counts["short_answer"], "short_answer")
-        take_from_terms(counts["short_answer"] - (len(selected) - before), "short_answer")
+    if question_type == "mixed":
+        # Interleave requested types so a small source still gets a genuine mix
+        # instead of the first type consuming every available fact.
+        pending = dict(counts)
+        order: list[str] = []
+        while any(value > 0 for value in pending.values()):
+            for maker in ("mcq", "true_false", "short_answer"):
+                if pending.get(maker, 0) > 0:
+                    order.append(maker)
+                    pending[maker] -= 1
+        for maker in order:
+            if len(selected) >= question_count:
+                break
+            before = len(selected)
+            if maker == "mcq":
+                take_from_facts(1, "mcq")
+                if len(selected) == before:
+                    take_from_terms(1, "mcq")
+            elif maker == "true_false":
+                take_from_facts(1, "true_false")
+            else:
+                take_from_facts(1, "short_answer")
+                if len(selected) == before:
+                    take_from_terms(1, "short_answer")
+    else:
+        # Primary pass: requested type.
+        if counts.get("mcq", 0) > 0:
+            before = len(selected)
+            take_from_facts(counts["mcq"], "mcq")
+            take_from_terms(counts["mcq"] - (len(selected) - before), "mcq")
+        if counts.get("true_false", 0) > 0:
+            take_from_facts(counts["true_false"], "true_false")
+        if counts.get("short_answer", 0) > 0:
+            before = len(selected)
+            take_from_facts(counts["short_answer"], "short_answer")
+            take_from_terms(counts["short_answer"] - (len(selected) - before), "short_answer")
 
     # Backfill from other pools when the requested type ran dry.
     if len(selected) < question_count:

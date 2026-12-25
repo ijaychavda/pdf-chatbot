@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import shutil
 import time
 from datetime import timedelta
 from typing import Any, Literal
@@ -45,6 +44,7 @@ from app.services.embeddings import (
 from app.services.ingestion import PROCESSING_STATUSES, ingestion_manager
 from app.services.limits import today_utc
 from app.services.llm import get_llm, reset_llm
+from app.services.pdf_parser import ocr_available
 from app.services.retrieval import retrieve_diagnostics
 from app.services.runtime_config import (
     DEFAULT_KEYS,
@@ -311,12 +311,12 @@ def test_connection(
             "latency_ms": latency_ms,
             "message": message,
         }
-    ocr_ok = bool(shutil.which("tesseract") or settings.ocr_provider_enabled)
+    ocr_ok = ocr_available()
     return {
         "ok": ocr_ok,
         "kind": kind,
-        "model": settings.ocr_model or ("tesseract" if shutil.which("tesseract") else None),
-        "message": "OCR is available." if ocr_ok else "Install Tesseract or configure an OCR vision model.",
+        "model": settings.ocr_model or ("tesseract" if ocr_ok else None),
+        "message": "OCR is available." if ocr_ok else "Install Tesseract (and pytesseract) or configure an OCR vision model.",
     }
 
 
@@ -828,7 +828,7 @@ def system_health_detail(
             "environment": settings.environment,
             "llm_enabled": settings.llm_enabled,
             "embedding_mode": settings.embedding_mode,
-            "ocr_enabled": bool(shutil.which("tesseract") or settings.ocr_provider_enabled),
+            "ocr_enabled": ocr_available(),
         },
         "diagnostics": diagnostics,
     }

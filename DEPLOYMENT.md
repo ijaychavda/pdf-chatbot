@@ -39,10 +39,10 @@ The API uses the `pgvector/pgvector:pg16` image so `Vector` columns work out of 
 
 ### Health & observability
 
-- `GET /health` — database, storage, AI mode, OCR availability.
+- `GET /health` — database, storage, AI mode, OCR availability (`ocr_enabled` is true only when Tesseract + `pytesseract` work or a vision OCR model is configured).
 - `GET /metrics` — Prometheus text exposition (request counts, durations, 5xx totals). Protect it with `METRICS_TOKEN`: send `Authorization: Bearer <token>` or `?token=<token>`.
 - Every response includes `X-Request-ID`. Set `LOG_JSON=true` for structured JSON logs suitable for Loki/CloudWatch.
-- Admin Console → **System** shows database/storage/embedding diagnostics and platform switches (maintenance mode, open registration, invite-only).
+- **Admin → RAG Engine & Audit** shows database/storage/embedding diagnostics, OCR status with **Test OCR**, and platform switches (maintenance mode, open registration, invite-only).
 
 ### Background ingestion
 
@@ -75,6 +75,15 @@ Terminate TLS at nginx/Caddy/Traefik in front of `web`, and optionally expose on
 Set `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `EMBEDDING_BASE_URL`, `EMBEDDING_API_KEY`, `EMBEDDING_MODEL`, and optionally `OCR_BASE_URL`/`OCR_API_KEY`/`OCR_MODEL`. The API works without any provider keys using local hash embeddings and extractive generation. Runtime changes in Admin Console take effect without a restart.
 
 For optional neural local embeddings/reranker, install `sentence-transformers` in the API image and set `EMBEDDING_BACKEND=local_model` with `LOCAL_EMBEDDING_MODEL`, or `RERANKER_ENABLED=true` with `RERANKER_MODEL`.
+
+### OCR for scanned PDFs
+
+Image-only PDF pages are detected during parsing and OCR'd automatically when an engine is available:
+
+- **Local Tesseract** — install the `tesseract` binary (`brew install tesseract` on macOS, `apt-get install tesseract-ocr` on Debian/Ubuntu). The Docker image already installs it, and `pytesseract` + Pillow are in `requirements.txt`. No environment variables are needed; local Tesseract runs with no page cap.
+- **Vision model** — set `OCR_MODEL` to a vision-capable OpenAI-compatible model. `OCR_BASE_URL`/`OCR_API_KEY` default to the `LLM_*` endpoint/key (then `EMBEDDING_*`) when left empty. Vision OCR runs at most 30 pages per document and skips the rest.
+
+`GET /health` reports `ocr_enabled`, and **Admin → RAG Engine & Audit** shows the OCR status with a **Test OCR** button. If neither engine is usable, scanned PDFs fail with a clear message instead of indexing empty text.
 
 ### NVIDIA NIM chat model (LLM)
 

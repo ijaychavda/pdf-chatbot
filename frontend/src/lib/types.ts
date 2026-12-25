@@ -357,6 +357,7 @@ export interface AdminSystemData {
   embedding_mode?: string;
   embedding_status?: AdminEmbeddingStatus | null;
   reranker_status?: AdminRerankerStatus | null;
+  ocr_enabled: boolean;
   google_oauth_configured: boolean;
   firebase_auth_configured?: boolean;
   google_redirect_uri: string;

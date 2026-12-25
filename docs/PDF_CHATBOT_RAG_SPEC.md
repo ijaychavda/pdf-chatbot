@@ -1,6 +1,7 @@
 # PDF Chatbot (RAG) — Project Analysis, Architecture & iOS UI Specification
 
-> **Status:** This is the original design specification. It describes the planned architecture, database and UI. The running implementation and setup steps are in [README.md](../README.md) and [DEPLOYMENT.md](../DEPLOYMENT.md). Some details below (tech choices, environment names, screen plans) changed during implementation; use the current code and those docs as the source of truth.
+> [!NOTE]
+> **Archived design specification.** This document is the original product analysis, architecture, data-model and iOS-inspired UI plan, kept for historical context. It is **not** the current setup or API reference: implementation details have changed since it was written. Use [README.md](../README.md) for features and local setup, [DEPLOYMENT.md](../DEPLOYMENT.md) for Docker, AI providers, Redis and OCR, and the code in `backend/` and `frontend/` as the source of truth.
 
 ---
 

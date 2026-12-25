@@ -1475,6 +1475,7 @@ export async function getAdminSystem(): Promise<AdminSystemData> {
     apiFetch<{
       embeddings?: AdminEmbeddingStatus;
       reranker?: AdminRerankerStatus | null;
+      system?: { ocr_enabled?: boolean };
     }>(`${API}/admin/system/health-detail`).catch(() => null),
   ]);
   const map = settingsMap(settingsRes.items || []);
@@ -1512,6 +1513,7 @@ export async function getAdminSystem(): Promise<AdminSystemData> {
     embedding_mode: embedding_status?.mode || String(map.embedding_backend || "local"),
     embedding_status,
     reranker_status: healthRes?.reranker ?? null,
+    ocr_enabled: Boolean(healthRes?.system?.ocr_enabled),
     google_oauth_configured: Boolean(providers.google),
     firebase_auth_configured: Boolean(providers.firebase),
     google_redirect_uri:

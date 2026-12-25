@@ -22,6 +22,7 @@ export default function AdminSystemPage() {
   const [quotaMb, setQuotaMb] = useState(500);
   const [compareEnabled, setCompareEnabled] = useState(false);
   const [embeddingTest, setEmbeddingTest] = useState("");
+  const [ocrTest, setOcrTest] = useState("");
   const [reindexBusy, setReindexBusy] = useState(false);
 
   useEffect(() => {
@@ -65,6 +66,21 @@ export default function AdminSystemPage() {
       toast(res.ok ? "Embedding provider responded" : "Embedding provider test failed", res.ok ? "success" : "error");
     } catch (err) {
       setEmbeddingTest(`Failed: ${(err as Error).message}`);
+      toast((err as Error).message, "error");
+    }
+  };
+
+  const handleOcrTest = async () => {
+    try {
+      const res = await testProvider("ocr");
+      const parts = [
+        res.message ? String(res.message) : "",
+        res.model ? String(res.model) : "",
+      ].filter(Boolean);
+      setOcrTest(`${res.ok ? "Ready" : "Unavailable"}${parts.length ? `: ${parts.join(" · ")}` : ""}`);
+      toast(res.ok ? "OCR engine is available" : "OCR is not configured", res.ok ? "success" : "error");
+    } catch (err) {
+      setOcrTest(`Failed: ${(err as Error).message}`);
       toast((err as Error).message, "error");
     }
   };
@@ -206,6 +222,48 @@ export default function AdminSystemPage() {
                   </>
                 );
               })()}
+            </div>
+          </section>
+
+          <section className="space-y-2">
+            <p className="px-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-tertiary)]">
+              Scanned PDF OCR
+            </p>
+            <div className="ios-card space-y-3 p-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-[14.5px] font-semibold">
+                    {data?.ocr_enabled ? "OCR engine available" : "OCR not configured"}
+                  </p>
+                  <p className="mt-0.5 text-[12px] text-[var(--text-tertiary)]">
+                    {data?.ocr_enabled
+                      ? "Scanned PDFs are read with Tesseract or your configured OCR vision model."
+                      : "Install Tesseract and pytesseract, or set OCR_MODEL with a vision-capable provider, then restart the API."}
+                  </p>
+                </div>
+                <span
+                  className={cn(
+                    "shrink-0 rounded-full px-3 py-0.5 text-[11.5px] font-semibold",
+                    data?.ocr_enabled
+                      ? "bg-[var(--success-soft)] text-[var(--success)]"
+                      : "bg-[var(--warning-soft)] text-[var(--warning)]",
+                  )}
+                >
+                  {data?.ocr_enabled ? "Ready" : "Unavailable"}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleOcrTest()}
+                  className="ios-btn-secondary rounded-full px-3.5 py-1.5 text-[12px] font-semibold"
+                >
+                  Test OCR
+                </button>
+                {ocrTest ? (
+                  <p className="text-[12px] text-[var(--text-secondary)]">{ocrTest}</p>
+                ) : null}
+              </div>
             </div>
           </section>
 

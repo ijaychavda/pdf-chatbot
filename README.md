@@ -24,7 +24,7 @@ It runs without API keys: local embeddings and extractive answers work on your m
 | Frontend | Next.js 15 (App Router), React 19, TypeScript, Tailwind CSS v4, framer-motion, react-pdf |
 | Backend | FastAPI, SQLAlchemy 2, Alembic, SQLite (PostgreSQL + pgvector optional), PyMuPDF, pdfplumber, argon2-cffi, PyJWT, optional Redis |
 | Deployment | Docker Compose (web + api + PostgreSQL/pgvector + Redis), see [DEPLOYMENT.md](DEPLOYMENT.md) |
-| Retrieval | Local dense embeddings + BM25 keyword search, reciprocal-rank fusion; optional OpenAI-compatible LLM / embeddings; optional Tesseract OCR |
+| Retrieval | Local dense embeddings + BM25 keyword search, reciprocal-rank fusion; optional OpenAI-compatible LLM / embeddings / reranker; optional Tesseract or vision-model OCR |
 
 ## Project structure
 
@@ -102,6 +102,9 @@ Settings are read from environment variables or `.env` files at the repository r
 | `DEMO_EMAIL` / `DEMO_PASSWORD` | `demo@pdfchat.app` / `Demo1234!` | Demo account credentials |
 | `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` | empty | Optional OpenAI-compatible chat model (empty = local extractive mode) |
 | `EMBEDDING_BASE_URL` / `EMBEDDING_API_KEY` / `EMBEDDING_MODEL` | empty | Optional embeddings endpoint |
+| `RERANKER_ENABLED` / `RERANKER_BACKEND` / `RERANKER_MODEL` | `false` / `local` / empty | Optional reranking (local cross-encoder or provider `/ranking` endpoint) |
+| `OCR_BASE_URL` / `OCR_API_KEY` / `OCR_MODEL` | empty | Optional vision model for scanned PDFs (Tesseract is used when installed) |
+| `REDIS_URL` / `INGESTION_MODE` | empty / `thread` | Optional shared rate limiter, ingestion queue and embedding cache (`INGESTION_MODE=redis`) |
 | `STORAGE_BACKEND` | `local` | `local` or `s3` |
 | `OAUTH_GOOGLE_CLIENT_ID` / `OAUTH_GOOGLE_CLIENT_SECRET` | empty | Optional Google OAuth |
 
@@ -109,15 +112,16 @@ Settings are read from environment variables or `.env` files at the repository r
 
 The `frontend/` directory contains the Next.js UI backed by this repo's FastAPI API:
 - Auth pages: login (password, Google OAuth, optional Firebase Google sign-in), signup with invite support, forgot/reset password, email verification.
-- Workspace pages: dashboard, library (multi-format upload, processing polling, password-protected PDF unlock), chat (SSE streaming + PDF viewer + citations), global search, compare, All Q&A extraction, quiz, flashcards, study analytics, history, saved notes/share links, workspaces, developer API keys/webhooks, settings (change password, preferences, sessions, delete account).
-- Admin console: overview, users/quotas/roles, system limits, audit preview, document_compare feature flag.
+- Workspace pages: dashboard, library (multi-format upload, processing polling, password-protected PDF unlock, OCR for scanned PDFs), chat (SSE streaming + PDF viewer + citations), global search, compare, All Q&A extraction, quiz, flashcards, study analytics, history, saved notes/share links, workspaces, developer API keys/webhooks, settings (change password, preferences, sessions, delete account).
+- Admin console: overview, users & quotas (roles, limits), content moderation, ingestion jobs, AI & Plans (provider tests, feedback, templates, announcements, plans), RAG Playground (retrieval tuning), security/audit logs, and RAG Engine & Audit (system limits, storage/embedding diagnostics, OCR status + test, feature flags).
 
 Firebase Authentication is wired in code. See [docs/FIREBASE_AUTH_SETUP.md](docs/FIREBASE_AUTH_SETUP.md) for the keys it needs in `frontend/.env.local` and `backend/.env`.
 
 ## Quiz generator
 
 - Questions are **generated locally** from your indexed PDF chunks — no API key needed — and every question carries a source document + page citation.
-- `mixed` format follows an exam-style split: roughly 50% multiple choice, 25% true/false and 25% short answer.
+- `mixed` format follows an exam-style split: roughly 50% multiple choice, 25% true/false and 25% short answer, interleaved so small documents still get a mix of types.
+- Very short documents (one or two sentences) use a relaxed extraction pass — mining extra numbers, dates, proper nouns and key terms — so they still produce a few valid questions instead of none.
 - Answers are graded **server-side** (one submission per attempt); the passing score is 70%.
 - Optional timer: 1 minute per question; the quiz auto-submits when time runs out. Answers and the deadline are stored in `localStorage` so a page reload does not lose progress.
 - **Save mistakes** writes a markdown review note to the Saved notebook with `quiz` and `mistakes` tags.
@@ -140,5 +144,5 @@ See [docs/PROJECT_SKILLS_AND_MCP.md](docs/PROJECT_SKILLS_AND_MCP.md) for project
 ## Known limitations
 
 - Google OAuth requires `OAUTH_GOOGLE_CLIENT_ID` and `OAUTH_GOOGLE_CLIENT_SECRET`. Apple sign-in is a placeholder.
-- The local quiz generator is extractive: distractors come from templates, so very small documents (few chunks) yield fewer questions.
-- OCR for scanned PDFs uses Tesseract when it is installed on the machine.
+- The local quiz generator is extractive: distractors come from templates, and very small documents (a sentence or two) may yield fewer than the requested number of questions.
+- OCR for scanned PDFs needs Tesseract + `pytesseract` installed locally (included in the Docker image) or `OCR_MODEL` configured with a vision-capable provider. Without either, scanned PDFs fail with a clear message and Admin → RAG Engine & Audit shows OCR unavailable. Vision-model OCR caps at 30 pages per document; local Tesseract has no cap.
