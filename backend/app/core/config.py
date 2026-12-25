@@ -181,10 +181,7 @@ class Settings(BaseSettings):
 
     @property
     def firebase_configured(self) -> bool:
-        return bool(
-            self.firebase_project_id
-            and (self.firebase_service_account_file or self.firebase_service_account_json)
-        )
+        return bool(self.firebase_project_id.strip())
 
     @property
     def ai_mode(self) -> str:

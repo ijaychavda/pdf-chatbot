@@ -78,13 +78,15 @@ export async function getMe(): Promise<User> {
 
 export async function getSystemInfo(): Promise<SystemInfo> {
   const [providersRes, healthRes] = await Promise.allSettled([
-    apiFetch<{ google: boolean; apple: boolean; demo: boolean }>(`${API}/auth/providers`),
+    apiFetch<{ google: boolean; firebase?: boolean; apple: boolean; demo: boolean }>(`${API}/auth/providers`),
     apiFetch<Record<string, unknown>>(`${API}/health`),
   ]);
   const configured = providersRes.status === "fulfilled" ? Boolean(providersRes.value.google) : false;
+  const firebaseConfigured = providersRes.status === "fulfilled" ? Boolean(providersRes.value.firebase) : false;
   const health = healthRes.status === "fulfilled" ? healthRes.value : {};
   return {
     google_oauth_configured: configured,
+    firebase_auth_configured: firebaseConfigured,
     google_redirect_uri:
       typeof window !== "undefined" ? `${window.location.origin}/auth/callback/google` : "",
     llm_provider: String(health.llm_model || (health.ai_mode === "provider" ? "provider" : "local-hybrid-rag")),
@@ -1468,7 +1470,7 @@ function settingsMap(items: Array<Record<string, unknown>>): Record<string, unkn
 export async function getAdminSystem(): Promise<AdminSystemData> {
   const [settingsRes, providers, logsRes, healthRes] = await Promise.all([
     apiFetch<{ items: Array<Record<string, unknown>> }>(`${API}/admin/settings`),
-    apiFetch<{ google: boolean }>(`${API}/auth/providers`).catch(() => ({ google: false })),
+    apiFetch<{ google: boolean; firebase?: boolean }>(`${API}/auth/providers`).catch(() => ({ google: false, firebase: false })),
     apiFetch<{ items: Array<Record<string, unknown>> }>(`${API}/admin/audit-logs?limit=6`).catch(() => ({ items: [] })),
     apiFetch<{
       embeddings?: AdminEmbeddingStatus;
@@ -1511,6 +1513,7 @@ export async function getAdminSystem(): Promise<AdminSystemData> {
     embedding_status,
     reranker_status: healthRes?.reranker ?? null,
     google_oauth_configured: Boolean(providers.google),
+    firebase_auth_configured: Boolean(providers.firebase),
     google_redirect_uri:
       typeof window !== "undefined" ? `${window.location.origin}/auth/callback/google` : "",
     max_upload_mb: Number(map.max_file_mb || 50),

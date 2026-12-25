@@ -146,9 +146,27 @@ function LoginFormInner() {
     try {
       const { signInWithFirebaseGoogle } = await import("@/lib/firebase");
       const idToken = await signInWithFirebaseGoogle();
-      const signedIn = await firebaseLogin(idToken, params.get("invite"));
+      const inviteToken = params.get("invite");
+      const signedIn = await firebaseLogin(idToken, inviteToken);
       setUser(signedIn);
       const refreshed = await refreshUser();
+      if (inviteToken) {
+        try {
+          await acceptWorkspaceInvite(inviteToken);
+          toast("Signed in with Firebase", "success");
+          router.replace("/workspaces");
+          return;
+        } catch (inviteErr) {
+          const msg = (inviteErr as Error).message || "";
+          if (!msg.toLowerCase().includes("already")) {
+            toast(msg || "Could not accept workspace invite.", "error");
+          } else {
+            toast("Signed in with Firebase", "success");
+            router.replace("/workspaces");
+            return;
+          }
+        }
+      }
       toast("Signed in with Firebase", "success");
       router.replace(refreshed?.force_password_reset ? "/settings" : "/dashboard");
     } catch (err) {

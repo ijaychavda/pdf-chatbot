@@ -29,6 +29,7 @@ export interface User {
 
 export interface SystemInfo {
   google_oauth_configured: boolean;
+  firebase_auth_configured?: boolean;
   google_redirect_uri: string;
   llm_provider: string;
   embedding_backend: string;
@@ -357,6 +358,7 @@ export interface AdminSystemData {
   embedding_status?: AdminEmbeddingStatus | null;
   reranker_status?: AdminRerankerStatus | null;
   google_oauth_configured: boolean;
+  firebase_auth_configured?: boolean;
   google_redirect_uri: string;
   max_upload_mb: number;
   max_pages_per_pdf: number;

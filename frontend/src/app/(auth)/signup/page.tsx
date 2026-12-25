@@ -7,8 +7,19 @@ import { Eye, EyeOff, Loader2 } from "lucide-react";
 import { useAuth, useToast } from "@/components/providers";
 import { AuthShell } from "@/components/auth/AuthShell";
 import { apiFetch } from "@/lib/api";
-import { normalizeUser } from "@/lib/backend";
+import { acceptWorkspaceInvite, firebaseLogin, normalizeUser } from "@/lib/backend";
 import type { User } from "@/lib/types";
+
+function GoogleLogo() {
+  return (
+    <svg className="h-[17px] w-[17px]" viewBox="0 0 24 24" aria-hidden="true">
+      <path fill="#4285F4" d="M23.52 12.27c0-.85-.08-1.68-.22-2.48H12v4.69h6.46a5.52 5.52 0 0 1-2.4 3.62v3h3.88c2.27-2.09 3.58-5.17 3.58-8.83Z" />
+      <path fill="#34A853" d="M12 24c3.24 0 5.95-1.07 7.94-2.9l-3.88-3c-1.08.72-2.45 1.15-4.06 1.15-3.13 0-5.78-2.11-6.72-4.96H1.27v3.1A12 12 0 0 0 12 24Z" />
+      <path fill="#FBBC05" d="M5.28 14.29A7.2 7.2 0 0 1 4.9 12c0-.8.14-1.57.38-2.29V6.61H1.27A12 12 0 0 0 0 12c0 1.94.46 3.77 1.27 5.39l4.01-3.1Z" />
+      <path fill="#EA4335" d="M12 4.75c1.76 0 3.34.6 4.59 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.27 6.61l4.01 3.1C6.22 6.86 8.87 4.75 12 4.75Z" />
+    </svg>
+  );
+}
 
 export default function SignupPage() {
   const router = useRouter();
@@ -22,10 +33,43 @@ export default function SignupPage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [inviteToken, setInviteToken] = useState("");
+  const [firebaseBusy, setFirebaseBusy] = useState(false);
+  const [firebaseConfigured, setFirebaseConfigured] = useState(false);
 
   useEffect(() => {
     setInviteToken(new URLSearchParams(window.location.search).get("invite") || "");
+    import("@/lib/firebase").then((mod) => setFirebaseConfigured(mod.isFirebaseConfigured())).catch(() => {});
   }, []);
+
+  const handleFirebaseGoogle = async () => {
+    if (firebaseBusy) return;
+    setFirebaseBusy(true);
+    setError(null);
+    try {
+      const { signInWithFirebaseGoogle } = await import("@/lib/firebase");
+      const idToken = await signInWithFirebaseGoogle();
+      const token =
+        inviteToken ||
+        (typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("invite") : null) ||
+        "";
+      const signedIn = await firebaseLogin(idToken, token || null);
+      setUser(signedIn);
+      await refreshUser();
+      if (token) {
+        try {
+          await acceptWorkspaceInvite(token);
+        } catch {
+          // new accounts already accepted the invite server-side
+        }
+      }
+      toast("Signed in with Firebase", "success");
+      router.replace(token ? "/workspaces" : "/dashboard");
+    } catch (err) {
+      setError((err as Error).message || "Firebase sign-in failed.");
+    } finally {
+      setFirebaseBusy(false);
+    }
+  };
 
   const strength = useMemo(() => {
     let score = 0;
@@ -71,6 +115,24 @@ export default function SignupPage() {
 
   return (
     <AuthShell subtitle="Create your account">
+      {firebaseConfigured && (
+        <>
+          <button
+            type="button"
+            disabled={submitting || firebaseBusy}
+            onClick={handleFirebaseGoogle}
+            className="flex w-full items-center justify-center gap-2.5 rounded-2xl border border-[var(--accent)]/35 bg-[var(--accent-soft)] px-4 py-3 text-[14px] font-medium text-[var(--accent)] transition hover:bg-[var(--accent-soft)]/80 active:scale-[0.985] disabled:opacity-60"
+          >
+            <GoogleLogo />
+            <span>{firebaseBusy ? "Signing in…" : "Continue with Google (Firebase)"}</span>
+          </button>
+          <div className="my-5 flex items-center gap-3 text-[11px] font-medium uppercase tracking-[0.1em] text-[var(--text-tertiary)]">
+            <span className="h-px flex-1 bg-[var(--separator)]" />
+            or sign up with email
+            <span className="h-px flex-1 bg-[var(--separator)]" />
+          </div>
+        </>
+      )}
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
           <label className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">

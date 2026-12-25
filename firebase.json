@@ -1,0 +1,14 @@
+{
+  "auth": {
+    "providers": {
+      "googleSignIn": {
+        "oAuthBrandDisplayName": "PDF Chatbot",
+        "supportEmail": "jaychavda7220@gmail.com",
+        "authorizedRedirectUris": [
+          "https://pdf-chatbot-jay7220.firebaseapp.com/__/auth/handler",
+          "http://localhost:3000"
+        ]
+      }
+    }
+  }
+}
