@@ -38,11 +38,11 @@ function DualLineTrendChart({ data }: { data: { day: string; queries: number; qu
         );
       })}
       <polyline fill="none" stroke="var(--accent)" strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" points={qPts} />
-      <polyline fill="none" stroke="#8E75FF" strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" points={zPts} />
+      <polyline fill="none" stroke="var(--text-tertiary)" strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" points={zPts} />
       {data.map((d, i) => (
         <g key={d.day}>
           <circle cx={x(i)} cy={y(d.queries)} r="3.5" fill="var(--accent)" />
-          <circle cx={x(i)} cy={y(d.quizzes)} r="3.5" fill="#8E75FF" />
+          <circle cx={x(i)} cy={y(d.quizzes)} r="3.5" fill="var(--text-tertiary)" />
           <text x={x(i)} y={h - 6} textAnchor="middle" fontSize="10.5" fill="var(--text-tertiary)">
             {d.day}
           </text>
@@ -123,17 +123,16 @@ export default function AdminOverviewPage() {
         </div>
       ) : (
         <>
-          {/* 4 KPI Cards (exact Canva Deck 2 Slide 1) */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="ios-card p-5">
               <p className="text-[12px] font-medium text-[var(--text-secondary)]">Total Users</p>
               <p className="mt-2 text-[32px] font-bold tracking-tight tabular-nums leading-none">{data.kpis.total_users}</p>
-              <p className="mt-2.5 text-[12px] font-semibold text-[var(--success)]">Multi-tenant isolated</p>
+              <p className="mt-2.5 text-[12px] font-semibold text-[var(--success)]">Isolated</p>
             </div>
             <div className="ios-card p-5">
               <p className="text-[12px] font-medium text-[var(--text-secondary)]">Indexed PDFs</p>
               <p className="mt-2 text-[32px] font-bold tracking-tight tabular-nums leading-none">{data.kpis.total_docs}</p>
-              <p className="mt-2.5 text-[12px] text-[var(--text-tertiary)]">Parsed cleanly with PyMuPDF</p>
+              <p className="mt-2.5 text-[12px] text-[var(--text-tertiary)]">Indexed</p>
             </div>
             <div className="ios-card p-5">
               <p className="text-[12px] font-medium text-[var(--text-secondary)]">System health</p>
@@ -157,7 +156,7 @@ export default function AdminOverviewPage() {
                     <span className="h-2.5 w-2.5 rounded-full bg-[var(--accent)]" /> RAG queries
                   </span>
                   <span className="inline-flex items-center gap-1.5">
-                    <span className="h-2.5 w-2.5 rounded-full bg-[#8E75FF]" /> Quiz completions
+                    <span className="h-2.5 w-2.5 rounded-full bg-[var(--text-tertiary)]" /> Quiz completions
                   </span>
                 </div>
               </div>
@@ -205,7 +204,6 @@ export default function AdminOverviewPage() {
                   ))}
                 </div>
               </div>
-              <p className="text-[11.5px] text-[var(--text-tertiary)]">Average parse time: 0.4s per page</p>
             </div>
           </div>
         </>

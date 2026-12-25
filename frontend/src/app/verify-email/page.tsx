@@ -4,7 +4,7 @@ import React, { Suspense, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { CheckCircle2, Loader2, XCircle } from "lucide-react";
-import { BrandMark } from "@/components/ui/primitives";
+import { ThemeToggle } from "@/components/ui/theme-toggle";
 import { apiFetch } from "@/lib/api";
 
 function VerifyInner() {
@@ -37,9 +37,9 @@ function VerifyInner() {
   }, [params]);
 
   return (
-    <div className="flex min-h-screen items-center justify-center auth-ambient px-4">
-      <div className="ios-glass-strong flex w-full max-w-[400px] flex-col items-center gap-4 rounded-[28px] p-8 text-center">
-        <BrandMark size={48} />
+    <div className="relative flex min-h-screen items-center justify-center auth-ambient px-4">
+      <ThemeToggle className="absolute right-5 top-5" />
+      <div className="ios-card flex w-full max-w-[400px] flex-col items-center gap-4 rounded-[20px] p-8 text-center">
         <h1 className="text-[22px] font-bold tracking-tight">Email Verification</h1>
         {state === "loading" && <Loader2 className="h-6 w-6 animate-spin text-[var(--accent)]" />}
         {state === "ok" && <CheckCircle2 className="h-10 w-10 text-[var(--success)]" />}

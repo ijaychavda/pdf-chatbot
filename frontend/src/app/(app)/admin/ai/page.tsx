@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Megaphone, MessageSquareWarning, Plus, Sparkles, Trash2 } from "lucide-react";
+import { FileText, Megaphone, MessageSquareWarning, Plus, Trash2 } from "lucide-react";
 import { useToast } from "@/components/providers";
 import {
   createAdminAnnouncement,
@@ -123,7 +123,7 @@ export default function AdminAiPage() {
         <section className="space-y-5">
           <div className="ios-card overflow-hidden">
             <p className="flex items-center gap-1.5 border-b border-[var(--separator)] px-4 py-3 text-[11px] font-bold uppercase tracking-wider text-[var(--text-tertiary)]">
-              <Sparkles className="h-3.5 w-3.5" /> Prompt templates ({templates.length})
+              <FileText className="h-3.5 w-3.5" /> Prompt templates ({templates.length})
             </p>
             <div className="max-h-[30vh] divide-y divide-[var(--separator)] overflow-y-auto">
               {templates.map((t) => (

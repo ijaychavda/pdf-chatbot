@@ -1,6 +1,6 @@
 # Firebase Authentication Setup
 
-Firebase auth scaffolding is already in place. Add keys in the next session to activate it.
+Firebase authentication is wired in code. Add your Firebase project keys to turn it on.
 
 ## 1. Create a Firebase project
 
@@ -43,7 +43,7 @@ Firebase Admin SDK service account: Firebase Console → Project settings → Se
 - Frontend: `firebaseLogin()` in `frontend/src/lib/backend.ts` posts the ID token to `POST /api/v1/auth/firebase`.
 - Backend: `backend/app/services/firebase_auth.py` verifies the token signature, issuer, audience and expiry against Google's public keys.
 - Backend: `POST /api/v1/auth/firebase` creates/links the user and issues the same httpOnly session cookies as password login.
-- Before keys are added, the endpoint returns `501 Not Implemented` with a clear message and the UI hides the Firebase button.
+- Without keys, the endpoint returns `501 Not Implemented` and the login page hides the Firebase button.
 
 ## Notes
 

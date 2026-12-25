@@ -44,11 +44,11 @@ interface Level {
 }
 
 const LEVELS: Level[] = [
-  { label: "Awful", color: "#f43f5e", mouth: -13, brow: 6, eye: 6 },
-  { label: "Meh", color: "#f97316", mouth: -6, brow: 3, eye: 6 },
-  { label: "Okay", color: "#a1a1aa", mouth: 0, brow: 0, eye: 6 },
-  { label: "Good", color: "#0ea5e9", mouth: 9, brow: 0, eye: 5.5 },
-  { label: "Love it", color: "#10b981", mouth: 17, brow: 0, eye: 3 },
+  { label: "Awful", color: "var(--danger)", mouth: -13, brow: 6, eye: 6 },
+  { label: "Meh", color: "var(--warning)", mouth: -6, brow: 3, eye: 6 },
+  { label: "Okay", color: "var(--text-secondary)", mouth: 0, brow: 0, eye: 6 },
+  { label: "Good", color: "var(--accent)", mouth: 9, brow: 0, eye: 5.5 },
+  { label: "Love it", color: "var(--success)", mouth: 17, brow: 0, eye: 3 },
 ];
 
 const LOW_REASONS = [

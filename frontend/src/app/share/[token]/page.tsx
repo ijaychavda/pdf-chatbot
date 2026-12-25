@@ -4,7 +4,6 @@ import React, { Suspense, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { Loader2, Lock, ShieldCheck } from "lucide-react";
-import { BrandMark } from "@/components/ui/primitives";
 import { MessageMarkdown } from "@/components/chat/MessageMarkdown";
 import { getPublicShare } from "@/lib/backend";
 
@@ -62,7 +61,6 @@ function ShareInner() {
       <div className="mx-auto max-w-3xl space-y-5">
         <div className="flex items-center justify-between">
           <Link href="/" className="flex items-center gap-2.5">
-            <BrandMark size={34} />
             <span className="text-[15px] font-bold tracking-tight">PDF Chatbot</span>
           </Link>
           <span className="text-[12px] text-[var(--text-tertiary)]">Shared view</span>

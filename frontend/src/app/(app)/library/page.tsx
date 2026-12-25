@@ -32,8 +32,6 @@ import {
 import type { Collection, PdfDocument } from "@/lib/types";
 import { cn, formatBytes } from "@/lib/utils";
 
-const FOLDER_COLORS = ["#007AFF", "#5856D6", "#34C759", "#FF9500", "#FF3B30", "#00C7BE"];
-
 function LibraryInner() {
   const router = useRouter();
   const params = useSearchParams();
@@ -54,7 +52,6 @@ function LibraryInner() {
   const [uploadOpen, setUploadOpen] = useState(params.get("upload") === "1");
   const [newCollOpen, setNewCollOpen] = useState(params.get("newCollection") === "1");
   const [newCollName, setNewCollName] = useState("");
-  const [newCollColor, setNewCollColor] = useState("#007AFF");
 
   const loadAll = useCallback(async () => {
     try {
@@ -198,7 +195,7 @@ function LibraryInner() {
     e.preventDefault();
     if (!newCollName.trim()) return;
     try {
-      await createCollection({ name: newCollName.trim(), color: newCollColor });
+      await createCollection({ name: newCollName.trim(), color: "#0071E3" });
       toast("Collection created", "success");
       setNewCollName("");
       setNewCollOpen(false);
@@ -237,26 +234,24 @@ function LibraryInner() {
   };
 
   const readyCount = docs.filter((d) => d.status === "ready").length;
-  const saveSwatches = ["bg-sky-400", "bg-indigo-400", "bg-emerald-400", "bg-orange-400", "bg-rose-400", "bg-teal-400"];
-  const saveCollections = collections.map((c, i) => ({
+  const saveCollections = collections.map((c) => ({
     id: c.id,
     name: c.name,
     count: c.doc_count,
-    color: saveSwatches[i % saveSwatches.length],
+    color: "bg-[var(--bg-secondary)]",
   }));
 
   return (
     <div className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-7 lg:px-8 space-y-5">
       <div>
         <h1 className="apple-title text-[34px] sm:text-[44px]">
-          Multi-PDF Library &amp; Upload
+          Library
         </h1>
         <p className="mt-0.5 text-[14px] text-[var(--text-secondary)]">
-          Select PDFs to Chat, Compare, Extract All Q&amp;As, or generate an interactive Quiz.
+          Select PDFs to chat, compare, or generate Q&amp;As and quizzes.
         </p>
       </div>
 
-      {/* Top Toolbar (exact Canva Deck 1 Slide 4 pill bar!) */}
       <div className="ios-card flex flex-wrap items-center gap-2.5 p-3">
         <div className="flex flex-1 flex-wrap items-center gap-1.5 min-w-[200px]">
           <button
@@ -332,7 +327,6 @@ function LibraryInner() {
         </div>
       </div>
 
-      {/* Indexing Pipeline Status Strip (Canva Deck 1 Slide 4) */}
       <div className="ios-card px-5 py-3.5 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
           <div className="flex flex-wrap items-center gap-4">
@@ -362,7 +356,6 @@ function LibraryInner() {
         </div>
       </div>
 
-      {/* 3×2 PDF Cards Grid (matches Canva Deck 1 Slide 4!) */}
       {loading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {[1, 2, 3].map((i) => <div key={i} className="ios-card h-36 animate-pulse" />)}
@@ -489,7 +482,6 @@ function LibraryInner() {
         </div>
       )}
 
-      {/* Floating Frosted Action Sheet (EXACT Canva Deck 1 Slide 4: Chat | Compare | All Q&A | Quiz | Delete) */}
       <AnimatePresence>
         {selectedIds.length > 0 && (
           <motion.div
@@ -511,7 +503,7 @@ function LibraryInner() {
             <button
               disabled={busyAction || selectedIds.length < 2}
               onClick={() => handleStartChat(selectedIds, true)}
-              className="rounded-full bg-[var(--indigo)] px-4 py-1.5 text-[12.5px] font-semibold text-white disabled:opacity-40"
+              className="rounded-full bg-[var(--accent)] px-4 py-1.5 text-[12.5px] font-semibold text-white disabled:opacity-40"
             >
               Compare
             </button>
@@ -541,11 +533,6 @@ function LibraryInner() {
       <ModalSheet open={newCollOpen} onClose={() => setNewCollOpen(false)} title="New Collection" maxWidth="max-w-md">
         <form onSubmit={handleCreateCollection} className="space-y-4">
           <input required autoFocus value={newCollName} onChange={(e) => setNewCollName(e.target.value)} placeholder="e.g., Research, Contracts, Study Notes" className="ios-input w-full px-3.5 py-2.5 text-[14.5px]" />
-          <div className="flex items-center gap-2">
-            {FOLDER_COLORS.map((col) => (
-              <button key={col} type="button" onClick={() => setNewCollColor(col)} className={cn("h-8 w-8 rounded-full", newCollColor === col && "ring-2 ring-offset-2 ring-[var(--text-primary)]")} style={{ backgroundColor: col }} />
-            ))}
-          </div>
           <button type="submit" className="ios-btn-primary w-full rounded-full py-2.5 text-[14.5px]">Create Collection</button>
         </form>
       </ModalSheet>

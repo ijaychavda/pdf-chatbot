@@ -1,8 +1,8 @@
-# PDF Chatbot — Offline-First AI PDF Study & Chat Workspace
+# PDF Chatbot — local-first RAG workspace for PDFs
 
-An offline-first RAG (Retrieval-Augmented Generation) web app that turns your PDFs into a searchable knowledge base: chat with grounded, page-cited answers, organise your library, save notes, and generate exam-style quizzes (**MCQ**, **True/False**, **Short answer**) from your documents.
+A self-hosted retrieval-augmented generation (RAG) app for PDFs and other documents. Upload files, ask questions, and get answers with page citations. It also builds Q&A banks, quizzes, and flashcards from the same documents.
 
-Works with **zero API keys** — local embeddings and extractive quiz generation run on your machine. Optional OpenAI-compatible LLM / embedding endpoints can be configured for richer answers.
+It runs without API keys: local embeddings and extractive answers work on your machine. You can connect an OpenAI-compatible provider such as NVIDIA NIM for richer answers and semantic embeddings.
 
 ## Features
 
@@ -85,7 +85,7 @@ npm run dev
 | --- | --- |
 | `demo@pdfchat.app` | `Demo1234!` |
 
-On the login page, click **Use demo** to fill these credentials.
+On the login page, click **Try the demo workspace** to sign in with this account.
 
 ## Configuration
 
@@ -103,16 +103,16 @@ Settings are read from environment variables or `.env` files at the repository r
 | `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` | empty | Optional OpenAI-compatible chat model (empty = local extractive mode) |
 | `EMBEDDING_BASE_URL` / `EMBEDDING_API_KEY` / `EMBEDDING_MODEL` | empty | Optional embeddings endpoint |
 | `STORAGE_BACKEND` | `local` | `local` or `s3` |
-| `OAUTH_GOOGLE_CLIENT_ID` / `OAUTH_GOOGLE_CLIENT_SECRET` | empty | Optional Google OAuth (scaffolded, not wired end-to-end) |
+| `OAUTH_GOOGLE_CLIENT_ID` / `OAUTH_GOOGLE_CLIENT_SECRET` | empty | Optional Google OAuth |
 
-## New Apple-style frontend
+## Frontend screens
 
-The `frontend/` directory is the new Apple HIG-inspired UI backed by this repo's FastAPI API:
+The `frontend/` directory contains the Next.js UI backed by this repo's FastAPI API:
 - Auth pages: login (password, Google OAuth, optional Firebase Google sign-in), signup with invite support, forgot/reset password, email verification.
 - Workspace pages: dashboard, library (multi-format upload, processing polling, password-protected PDF unlock), chat (SSE streaming + PDF viewer + citations), global search, compare, All Q&A extraction, quiz, flashcards, study analytics, history, saved notes/share links, workspaces, developer API keys/webhooks, settings (change password, preferences, sessions, delete account).
 - Admin console: overview, users/quotas/roles, system limits, audit preview, document_compare feature flag.
 
-Firebase Authentication is scaffolded and ready for keys — see [docs/FIREBASE_AUTH_SETUP.md](docs/FIREBASE_AUTH_SETUP.md) and `frontend/.env.example` / `backend/.env.example`.
+Firebase Authentication is wired in code. See [docs/FIREBASE_AUTH_SETUP.md](docs/FIREBASE_AUTH_SETUP.md) for the keys it needs in `frontend/.env.local` and `backend/.env`.
 
 ## Quiz generator
 
@@ -127,19 +127,18 @@ Firebase Authentication is scaffolded and ready for keys — see [docs/FIREBASE_
 ```bash
 # API test suite
 cd backend
-.venv\Scripts\python.exe -m pytest        # Windows
-# or: .venv/bin/python -m pytest
+.venv/bin/python -m pytest -q -p no:cacheprovider --disable-warnings
 
-# Frontend typecheck
+# Frontend typecheck and build
 cd frontend
-npm run typecheck
+npx tsc --noEmit --incremental false
+npm run build
 ```
 
-- **Testing**: see [docs/PROJECT_SKILLS_AND_MCP.md](docs/PROJECT_SKILLS_AND_MCP.md) for project skills and MCP setup.
-- **NVIDIA NIM / Redis**: set `LLM_*`, `EMBEDDING_*`, `RERANKER_*` for NIM; set `REDIS_URL` + `INGESTION_MODE=redis` for shared queue/rate limits/cache. See [DEPLOYMENT.md](DEPLOYMENT.md).
+See [docs/PROJECT_SKILLS_AND_MCP.md](docs/PROJECT_SKILLS_AND_MCP.md) for project skills and MCP setup. For NVIDIA NIM, set `LLM_*`, `EMBEDDING_*`, and `RERANKER_*`. For Redis, set `REDIS_URL` and `INGESTION_MODE=redis` (shared queue, rate limits, and cache). Both are covered in [DEPLOYMENT.md](DEPLOYMENT.md).
 
 ## Known limitations
 
-- Google OAuth is scaffolded but not wired end-to-end; Apple sign-in returns 501.
-- The local quiz generator is extractive: distractors are template-generated and very small documents (few chunks) yield fewer questions.
+- Google OAuth requires `OAUTH_GOOGLE_CLIENT_ID` and `OAUTH_GOOGLE_CLIENT_SECRET`. Apple sign-in is a placeholder.
+- The local quiz generator is extractive: distractors come from templates, so very small documents (few chunks) yield fewer questions.
 - OCR for scanned PDFs uses Tesseract when it is installed on the machine.

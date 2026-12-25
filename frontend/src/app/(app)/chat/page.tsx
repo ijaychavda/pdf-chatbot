@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Check, FileText, GitCompareArrows, Layers, MessageSquarePlus, Sparkles } from "lucide-react";
+import { Check, FileText, GitCompareArrows, Layers, MessageSquarePlus } from "lucide-react";
 import { useToast } from "@/components/providers";
 import { SegmentedControl } from "@/components/ui/primitives";
 import { createConversation, listCollections, listDocuments } from "@/lib/backend";
@@ -58,14 +58,11 @@ export default function NewChatLauncherPage() {
   return (
     <div className="mx-auto w-full max-w-4xl px-4 py-8 sm:px-6 space-y-6">
       <div className="text-center">
-        <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)]">
-          <Sparkles className="h-6 w-6" />
-        </div>
         <h1 className="apple-title text-[32px] sm:text-[40px]">
-          Start a Multi-PDF Chat
+          New chat
         </h1>
         <p className="mt-1 text-[14px] text-[var(--text-secondary)]">
-          Choose which documents the Hybrid RAG retriever should search.
+          Choose documents to search.
         </p>
       </div>
 
@@ -157,10 +154,10 @@ export default function NewChatLauncherPage() {
         <button
           disabled={creating}
           onClick={() => launch(false)}
-          className="ios-btn-primary inline-flex items-center gap-2 px-6 py-3 text-[15px] shadow-[0_6px_18px_rgba(0,122,255,0.28)]"
+          className="ios-btn-primary inline-flex items-center gap-2 px-6 py-3 text-[15px]"
         >
           <MessageSquarePlus className="h-4.5 w-4.5" />
-          Start RAG Chat
+          Start chat
         </button>
         {scopeMode === "selected" && selectedDocIds.length >= 2 && (
           <button
@@ -168,7 +165,7 @@ export default function NewChatLauncherPage() {
             onClick={() => launch(true)}
             className="ios-btn-secondary inline-flex items-center gap-2 px-5 py-3 text-[14.5px]"
           >
-            <GitCompareArrows className="h-4.5 w-4.5 text-[var(--indigo)]" />
+            <GitCompareArrows className="h-4.5 w-4.5 text-[var(--accent)]" />
             Compare {selectedDocIds.length} PDFs
           </button>
         )}

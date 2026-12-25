@@ -1,8 +1,6 @@
 # PDF Chatbot (RAG) — Project Analysis, Architecture & iOS UI Specification
 
-> **Document Purpose:** End-to-end engineering and UI/UX blueprint for building a clean, iOS-inspired **Multi-PDF Chatbot powered by Retrieval-Augmented Generation (RAG)**.
->
-> **Note on Workspace Analysis:** No existing PDF Chatbot (RAG) repository was found in `C:\Users\jay\.gemini\antigravity\scratch`, so this document provides a complete greenfield analysis and production-ready architecture. If you already have source files in another folder, share that path or set it as your active workspace to analyze the existing codebase directly.
+> **Status:** This is the original design specification. It describes the planned architecture, database and UI. The running implementation and setup steps are in [README.md](../README.md) and [DEPLOYMENT.md](../DEPLOYMENT.md). Some details below (tech choices, environment names, screen plans) changed during implementation; use the current code and those docs as the source of truth.
 
 ---
 

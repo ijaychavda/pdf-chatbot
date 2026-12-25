@@ -4,7 +4,7 @@ import React, { useState } from "react";
 import Link from "next/link";
 import { motion } from "framer-motion";
 import { ArrowLeft, CheckCircle2, Loader2 } from "lucide-react";
-import { BrandMark } from "@/components/ui/primitives";
+import { ThemeToggle } from "@/components/ui/theme-toggle";
 import { apiFetch } from "@/lib/api";
 
 export default function ForgotPasswordPage() {
@@ -57,11 +57,12 @@ export default function ForgotPasswordPage() {
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center auth-ambient px-4 py-10">
+    <div className="relative flex min-h-screen items-center justify-center auth-ambient px-4 py-10">
+      <ThemeToggle className="absolute right-5 top-5" />
       <motion.div
         initial={{ opacity: 0, y: 18 }}
         animate={{ opacity: 1, y: 0 }}
-        className="w-full max-w-[420px] ios-glass-strong rounded-[28px] p-7 sm:p-8"
+        className="w-full max-w-[420px] ios-card rounded-[20px] p-7 sm:p-8"
       >
         <Link href="/login" className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[var(--accent)] hover:underline">
           <ArrowLeft className="h-3.5 w-3.5" />
@@ -69,7 +70,6 @@ export default function ForgotPasswordPage() {
         </Link>
 
         <div className="mt-4 flex flex-col items-center text-center">
-          <BrandMark size={46} />
           <h1 className="mt-3 text-[23px] font-bold tracking-tight">Reset Password</h1>
         </div>
 

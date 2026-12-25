@@ -8,7 +8,6 @@ import {
   Activity,
   Bell,
   Bookmark,
-  BrainCircuit,
   Clock,
   Code2,
   Cpu,
@@ -18,6 +17,7 @@ import {
   HelpCircle,
   Home,
   Layers,
+  ListChecks,
   MessageSquarePlus,
   MessageSquareText,
   Plus,
@@ -28,7 +28,7 @@ import {
   X,
 } from "lucide-react";
 import { useAuth, useTheme, useToast } from "@/components/providers";
-import { BrandMark } from "@/components/ui/primitives";
+import { ThemeToggle } from "@/components/ui/theme-toggle";
 import CommandButton from "@/components/kokonutui/command-button";
 import ProfileDropdown from "@/components/kokonutui/profile-dropdown";
 import { createConversation, listActivities, listCollections, listConversations, listDocuments } from "@/lib/backend";
@@ -43,7 +43,7 @@ const USER_NAV = [
   { href: "/search", label: "Search", icon: Search },
   { href: "/compare", label: "Compare", icon: GitCompareArrows },
   { href: "/qa", label: "All Q&A", icon: HelpCircle },
-  { href: "/quiz", label: "Quiz", icon: BrainCircuit },
+  { href: "/quiz", label: "Quiz", icon: ListChecks },
   { href: "/flashcards", label: "Flashcards", icon: Layers },
   { href: "/study", label: "Study", icon: Activity },
   { href: "/history", label: "History", icon: Clock },
@@ -58,7 +58,7 @@ const ADMIN_NAV = [
   { href: "/admin/users", label: "Users & Quotas", icon: Users, exact: false },
   { href: "/admin/content", label: "Content", icon: Files, exact: false },
   { href: "/admin/jobs", label: "Jobs", icon: Clock, exact: false },
-  { href: "/admin/ai", label: "AI & Plans", icon: BrainCircuit, exact: false },
+  { href: "/admin/ai", label: "AI & Plans", icon: Cpu, exact: false },
   { href: "/admin/rag", label: "RAG Playground", icon: Search, exact: false },
   { href: "/admin/security", label: "Security", icon: Shield, exact: false },
   { href: "/admin/system", label: "RAG Engine & Audit", icon: Cpu, exact: false },
@@ -68,7 +68,7 @@ const MOBILE_TABS = [
   { href: "/dashboard", label: "Home", icon: Home },
   { href: "/library", label: "PDFs", icon: Files },
   { href: "/chat", label: "Chat", icon: MessageSquareText },
-  { href: "/quiz", label: "Quiz", icon: BrainCircuit },
+  { href: "/quiz", label: "Quiz", icon: ListChecks },
   { href: "/history", label: "History", icon: Clock },
 ];
 
@@ -182,18 +182,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const isChatRoom = /^\/chat\/[^/]+/.test(pathname);
 
   return (
-    <div className="apple-canvas flex h-screen w-full overflow-hidden text-[var(--text-primary)]">
-      {/* Floating liquid-glass sidebar */}
-      <aside className="ios-glass m-3 mr-0 hidden w-[268px] shrink-0 flex-col rounded-[28px] px-3 py-4 shadow-[var(--shadow-card)] lg:flex">
-        <div className="mb-4 flex items-center justify-between px-2">
+    <div className="flex h-screen w-full overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      {/* Sidebar */}
+      <aside className="hidden w-[256px] shrink-0 flex-col border-r border-[var(--separator)] bg-[var(--bg-surface)] px-3 py-4 lg:flex">
+        <div className="mb-4 flex items-center justify-between border-b border-[var(--separator)] px-2 pb-4">
           <Link href="/dashboard" className="flex items-center gap-2.5">
-            <BrandMark size={34} />
-            <div className="min-w-0">
-              <p className="truncate text-[14.5px] font-semibold tracking-[-0.02em] leading-tight">PDF Chatbot</p>
-              <p className="apple-eyebrow text-[9.5px]">
-                {inAdminArea ? "Admin Console" : "Private RAG workspace"}
-              </p>
-            </div>
+            <span className="truncate text-[15px] font-semibold tracking-[-0.02em]">PDF Chatbot</span>
           </Link>
           {isAdmin && (
             <Link
@@ -233,7 +227,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     className={cn(
                       "flex items-center gap-2.5 rounded-[14px] px-3 py-2.5 text-[13.5px] font-medium transition-all duration-200",
                       active
-                        ? "border border-[var(--separator)] bg-[var(--bg-surface)] text-[var(--text-primary)] font-semibold shadow-[0_2px_10px_rgba(0,0,0,0.05)] [&_svg]:text-[var(--accent)]"
+                        ? "bg-[var(--bg-secondary)] text-[var(--text-primary)] font-semibold [&_svg]:text-[var(--accent)]"
                         : "border border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-secondary)]/65 hover:text-[var(--text-primary)] [&_svg]:text-[var(--text-tertiary)]",
                     )}
                   >
@@ -259,7 +253,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                       href={`/library?collection=${c.id}`}
                       className="flex items-center gap-2.5 rounded-[12px] px-3 py-2 text-[13px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-secondary)]/65 hover:text-[var(--text-primary)]"
                     >
-                      <span className="h-2 w-2 rounded-full shrink-0" style={{ backgroundColor: c.color }} />
+                      <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--text-tertiary)]" />
                       <span className="flex-1 truncate">{c.name}</span>
                       <span className="tabular-nums text-[11px] text-[var(--text-tertiary)]">{c.doc_count}</span>
                     </Link>
@@ -276,7 +270,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     href="/admin"
                     className="flex items-center gap-2.5 rounded-[12px] px-3 py-2 text-[13px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-secondary)]/65 hover:text-[var(--text-primary)]"
                   >
-                    <Shield className="h-4 w-4 text-[var(--indigo)]" />
+                    <Shield className="h-4 w-4 text-[var(--text-tertiary)]" />
                     Open Admin Panel
                   </Link>
                 </div>
@@ -297,7 +291,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     className={cn(
                       "flex items-center gap-2.5 rounded-[14px] px-3 py-2.5 text-[13.5px] font-medium transition-all duration-200",
                       active
-                        ? "border border-[var(--separator)] bg-[var(--bg-surface)] text-[var(--text-primary)] font-semibold shadow-[0_2px_10px_rgba(0,0,0,0.05)] [&_svg]:text-[var(--accent)]"
+                        ? "bg-[var(--bg-secondary)] text-[var(--text-primary)] font-semibold [&_svg]:text-[var(--accent)]"
                         : "border border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-secondary)]/65 hover:text-[var(--text-primary)] [&_svg]:text-[var(--text-tertiary)]",
                     )}
                   >
@@ -323,7 +317,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           )}
         </nav>
 
-        <div className="mt-2 border-t border-[var(--separator)] pt-3">
+        <div className="mt-2 pt-3">
           <button
             onClick={() => setShowNotif((v) => !v)}
             className="flex w-full items-center gap-2.5 rounded-[12px] px-3 py-2 text-[12.5px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-secondary)]/65 hover:text-[var(--text-primary)]"
@@ -349,10 +343,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* Main Content Area */}
       <div className="relative flex flex-1 flex-col min-w-0 overflow-hidden">
         {!isChatRoom && user && (
-          <header className="hidden shrink-0 items-center justify-end gap-3 px-6 pt-4 lg:flex">
-            <span className="apple-eyebrow text-[9.5px]">
-              {inAdminArea ? "Admin console" : "Private workspace"}
-            </span>
+          <header className="hidden shrink-0 items-center justify-end gap-2 px-6 pt-4 lg:flex">
+            <ThemeToggle />
             <ProfileDropdown
               accounts={[
                 {
@@ -389,9 +381,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         )}
 
         {!isChatRoom && (
-          <header className="ios-glass z-20 mx-3 mt-3 flex shrink-0 items-center justify-between gap-3 rounded-2xl px-4 py-2.5 lg:hidden">
+          <header className="z-20 flex shrink-0 items-center justify-between gap-3 border-b border-[var(--separator)] bg-[var(--bg-surface)] px-4 py-2.5 lg:hidden">
             <Link href="/dashboard" className="flex items-center gap-2">
-              <BrandMark size={28} />
               <span className="text-[15px] font-semibold tracking-[-0.02em]">PDF Chatbot</span>
             </Link>
             <div className="flex items-center gap-1.5">
@@ -412,7 +403,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </button>
               <Link
                 href="/settings"
-                className="relative flex h-8.5 w-8.5 items-center justify-center overflow-hidden rounded-full bg-gradient-to-br from-[#0A84FF] to-[#5E5CE6] text-[11px] font-bold text-white"
+                className="relative flex h-8.5 w-8.5 items-center justify-center overflow-hidden rounded-full bg-[var(--accent)] text-[11px] font-semibold text-white"
                 aria-label="Settings"
               >
                 {user ? getInitials(user.full_name) : "U"}
@@ -428,7 +419,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </header>
         )}
 
-        <main className={cn("flex-1 min-h-0", isChatRoom ? "overflow-hidden" : "overflow-y-auto pb-28 lg:pb-10")}>
+        <main className={cn("flex-1 min-h-0", isChatRoom ? "overflow-hidden" : "overflow-y-auto pb-24 lg:pb-10")}>
           {inAdminArea && !isAdmin ? (
             <div className="mx-auto max-w-md px-4 py-20 text-center space-y-3">
               <Shield className="mx-auto h-10 w-10 text-[var(--warning)]" />
@@ -449,9 +440,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           )}
         </main>
 
-        {/* Floating mobile tab bar */}
-        <nav className="ios-glass safe-bottom fixed bottom-3 left-3 right-3 z-30 rounded-[22px] border border-[var(--separator)] shadow-[var(--shadow-float)] lg:hidden">
-          <div className="grid grid-cols-5 px-2 pt-1.5 pb-1">
+        {/* Mobile tab bar */}
+        <nav className="safe-bottom fixed bottom-0 left-0 right-0 z-30 border-t border-[var(--separator)] bg-[var(--bg-surface)] lg:hidden">
+          <div className="grid grid-cols-5 px-2 pt-1 pb-1">
             {MOBILE_TABS.map((item) => {
               const Icon = item.icon;
               const active =
@@ -572,8 +563,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     onClick={() => { setCmdOpen(false); router.push("/quiz"); }}
                     className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-[13.5px] font-medium hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]"
                   >
-                    <BrainCircuit className="h-4 w-4" />
-                    Create Interactive Quiz
+                    <MessageSquareText className="h-4 w-4" />
+                    Create Quiz
                   </button>
                   {isAdmin && (
                     <button

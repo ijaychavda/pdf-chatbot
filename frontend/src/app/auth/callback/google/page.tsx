@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { Loader2 } from "lucide-react";
 import { useAuth, useToast } from "@/components/providers";
-import { BrandMark } from "@/components/ui/primitives";
+import { ThemeToggle } from "@/components/ui/theme-toggle";
 import { completeGoogleOAuth } from "@/lib/backend";
 
 function CallbackInner() {
@@ -43,9 +43,9 @@ function CallbackInner() {
   }, [params, refreshUser, router, setUser, toast]);
 
   return (
-    <div className="flex min-h-screen items-center justify-center auth-ambient px-4">
-      <div className="ios-glass-strong flex w-full max-w-sm flex-col items-center gap-4 rounded-[26px] p-8 text-center">
-        <BrandMark size={48} />
+    <div className="relative flex min-h-screen items-center justify-center auth-ambient px-4">
+      <ThemeToggle className="absolute right-5 top-5" />
+      <div className="ios-card flex w-full max-w-sm flex-col items-center gap-4 rounded-[20px] p-8 text-center">
         {error ? (
           <>
             <p className="text-[14px] font-semibold text-[var(--danger)]">{error}</p>

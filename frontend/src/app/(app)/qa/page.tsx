@@ -2,7 +2,7 @@
 
 import React, { Suspense, useCallback, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Bookmark, Download, Loader2, Minus, Plus, Sparkles } from "lucide-react";
+import { Bookmark, Download, FileText, Loader2, Minus, Plus } from "lucide-react";
 import { useToast } from "@/components/providers";
 import { EmptyState, SegmentedControl } from "@/components/ui/primitives";
 import {
@@ -136,14 +136,13 @@ function QAPageInner() {
     <div className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-7 lg:px-8 space-y-5">
       <div>
         <h1 className="apple-title text-[34px] sm:text-[44px]">
-          All Q&amp;A Extractor
+          Q&amp;A
         </h1>
         <p className="mt-0.5 text-[14px] text-[var(--text-secondary)]">
-          Scan an entire PDF in one click to extract grounded Question &amp; Answer revision cards.
+          Extract questions and answers from a PDF.
         </p>
       </div>
 
-      {/* Exact Canva Deck 1 Slide 6 Header Control Bar */}
       <div className="ios-card flex flex-wrap items-center justify-between gap-3 px-4 py-3">
         <div className="flex flex-wrap items-center gap-2.5">
           <span className="text-[15px] font-bold tracking-tight">All Q&amp;A Bank</span>
@@ -171,7 +170,7 @@ function QAPageInner() {
             onClick={handleGenerate}
             className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-soft)] px-3.5 py-1.5 text-[12.5px] font-semibold text-[var(--accent)] hover:bg-[var(--accent)] hover:text-white transition"
           >
-            {generating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+            {generating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
             Extract All
           </button>
         </div>
@@ -238,13 +237,12 @@ function QAPageInner() {
         </div>
       )}
 
-      {/* Blue Scan Progress Banner (EXACT Canva Deck 1 Slide 6!) */}
       {activeBank && (
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl bg-[var(--accent-soft)] border border-[var(--accent)]/15 px-5 py-3.5">
           <p className="text-[13.5px] font-semibold text-[var(--accent)] tabular-nums">
             Scanned {activeBank.total_pages}/{activeBank.total_pages} pages · {activeBank.total_items} Q&amp;As generated
           </p>
-          <div className="h-1.5 w-full sm:w-64 overflow-hidden rounded-full bg-white/70 dark:bg-black/30">
+          <div className="h-1.5 w-full sm:w-64 overflow-hidden rounded-full bg-[var(--bg-surface)] border border-[var(--separator)]">
             <div className="h-full w-full rounded-full bg-[var(--success)]" />
           </div>
         </div>
@@ -257,9 +255,9 @@ function QAPageInner() {
         </div>
       ) : !activeBank || !activeBank.items?.length ? (
         <EmptyState
-          icon={<Sparkles className="h-6 w-6" />}
+          icon={<FileText className="h-6 w-6" />}
           title="No Q&A banks yet"
-          description="Select a PDF above and click Extract All to generate a complete grounded Q&A revision sheet."
+          description="Pick a PDF and select Extract All."
         />
       ) : (
         <div className="space-y-3">

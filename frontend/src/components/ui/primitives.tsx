@@ -2,20 +2,8 @@
 
 import React from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { FileText, Sparkles, X } from "lucide-react";
+import { X } from "lucide-react";
 import { cn } from "@/lib/utils";
-
-export function BrandMark({ size = 40 }: { size?: number }) {
-  return (
-    <div
-      style={{ width: size, height: size }}
-      className="relative flex shrink-0 items-center justify-center rounded-[12px] bg-gradient-to-br from-[#007AFF] via-[#3B82F6] to-[#5856D6] text-white shadow-[0_8px_20px_rgba(0,122,255,0.30)]"
-    >
-      <FileText className="h-1/2 w-1/2 stroke-[2.2]" />
-      <Sparkles className="absolute -right-0.5 -top-0.5 h-3.5 w-3.5 rounded-full bg-white p-0.5 text-[#007AFF] shadow-sm dark:bg-[#1C1C1E]" />
-    </div>
-  );
-}
 
 export function SegmentedControl<T extends string>({
   options,
@@ -88,7 +76,7 @@ export function StatusBadge({
     queued: { bg: "bg-[var(--bg-secondary)]", fg: "text-[var(--text-secondary)]", label: "Queued" },
     parsing: { bg: "bg-[var(--accent-soft)]", fg: "text-[var(--accent)]", label: "Parsing" },
     ocr: { bg: "bg-[var(--warning-soft)]", fg: "text-[var(--warning)]", label: "OCR" },
-    indexing: { bg: "bg-[var(--indigo-soft)]", fg: "text-[var(--indigo)]", label: "Indexing" },
+    indexing: { bg: "bg-[var(--bg-secondary)]", fg: "text-[var(--text-secondary)]", label: "Indexing" },
     failed: { bg: "bg-[var(--danger-soft)]", fg: "text-[var(--danger)]", label: "Failed" },
   };
   const s = styles[status] || styles.queued;

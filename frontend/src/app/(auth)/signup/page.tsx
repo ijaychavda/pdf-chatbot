@@ -37,7 +37,7 @@ export default function SignupPage() {
   }, [password]);
 
   const strengthLabel = ["Too short", "Weak", "Fair", "Good", "Strong"][strength];
-  const strengthColor = ["#8E8E93", "#FF3B30", "#FF9500", "#0071E3", "#248A3D"][strength];
+  const strengthColor = ["var(--text-tertiary)", "var(--danger)", "var(--warning)", "var(--accent)", "var(--success)"][strength];
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -70,7 +70,7 @@ export default function SignupPage() {
   };
 
   return (
-    <AuthShell title="Create account" subtitle="Your library starts here.">
+    <AuthShell subtitle="Create your account">
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
           <label className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
