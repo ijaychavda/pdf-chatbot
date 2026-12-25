@@ -164,6 +164,12 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
     } catch {
       // ignore
     }
+    try {
+      const { firebaseSignOut } = await import("@/lib/firebase");
+      await firebaseSignOut();
+    } catch {
+      // ignore
+    }
     setUser(null);
   }, []);
 

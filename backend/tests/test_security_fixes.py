@@ -123,7 +123,13 @@ def test_firebase_login_creates_and_links_account(client, monkeypatch):
     assert again.json()["user"]["id"] == me.json()["user"]["id"]
 
 
-def test_firebase_auth_scaffold_unconfigured_and_activities(client):
+def test_firebase_auth_scaffold_unconfigured_and_activities(client, monkeypatch):
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "firebase_project_id", "")
+    monkeypatch.setattr(settings, "firebase_service_account_file", "")
+    monkeypatch.setattr(settings, "firebase_service_account_json", "")
     user = new_client()
     register(user, "firebase")
     res = user.post(

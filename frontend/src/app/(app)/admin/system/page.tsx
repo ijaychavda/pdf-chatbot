@@ -269,21 +269,37 @@ export default function AdminSystemPage() {
 
           <section className="space-y-2">
             <p className="px-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-tertiary)]">
-              Google OAuth 2.0
+              Authentication Providers
             </p>
-            <div className="ios-card flex items-center justify-between gap-3 px-4 py-4">
-              <div className="min-w-0">
-                <p className="text-[14.5px] font-semibold">Google OAuth 2.0 + PKCE</p>
-                <p className="truncate text-[12px] text-[var(--text-tertiary)]">
-                  {data?.google_redirect_uri || "http://localhost:3010/api/v1/auth/oauth/google/callback"}
-                </p>
+            <div className="ios-card overflow-hidden divide-y divide-[var(--separator)]">
+              <div className="flex items-center justify-between gap-3 px-4 py-4">
+                <div className="min-w-0">
+                  <p className="text-[14.5px] font-semibold">Firebase Authentication</p>
+                  <p className="truncate text-[12px] text-[var(--text-tertiary)]">
+                    Google Sign-In ID token verification via Google JWKs
+                  </p>
+                </div>
+                <span className={cn(
+                  "rounded-full px-3 py-0.5 text-[11.5px] font-semibold shrink-0",
+                  data?.firebase_auth_configured ? "bg-[var(--success-soft)] text-[var(--success)]" : "bg-[var(--warning-soft)] text-[var(--warning)]",
+                )}>
+                  {data?.firebase_auth_configured ? "Connected" : "Add Keys"}
+                </span>
               </div>
-              <span className={cn(
-                "rounded-full px-3 py-0.5 text-[11.5px] font-semibold shrink-0",
-                data?.google_oauth_configured ? "bg-[var(--success-soft)] text-[var(--success)]" : "bg-[var(--warning-soft)] text-[var(--warning)]",
-              )}>
-                {data?.google_oauth_configured ? "Connected" : "Add Keys"}
-              </span>
+              <div className="flex items-center justify-between gap-3 px-4 py-4">
+                <div className="min-w-0">
+                  <p className="text-[14.5px] font-semibold">Google OAuth 2.0 + PKCE</p>
+                  <p className="truncate text-[12px] text-[var(--text-tertiary)]">
+                    {data?.google_redirect_uri || "http://localhost:3000/api/v1/auth/oauth/google/callback"}
+                  </p>
+                </div>
+                <span className={cn(
+                  "rounded-full px-3 py-0.5 text-[11.5px] font-semibold shrink-0",
+                  data?.google_oauth_configured ? "bg-[var(--success-soft)] text-[var(--success)]" : "bg-[var(--warning-soft)] text-[var(--warning)]",
+                )}>
+                  {data?.google_oauth_configured ? "Connected" : "Add Keys"}
+                </span>
+              </div>
             </div>
           </section>
         </div>

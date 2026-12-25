@@ -30,12 +30,12 @@ Copy `backend/.env.example` to `backend/.env` and fill:
 
 ```dotenv
 FIREBASE_PROJECT_ID=your-project
-FIREBASE_SERVICE_ACCOUNT_FILE=/absolute/path/to/service-account.json
-# or paste the JSON contents into one line:
+# Optional (only needed for future server-side Firebase Admin SDK features):
+# FIREBASE_SERVICE_ACCOUNT_FILE=/absolute/path/to/service-account.json
 # FIREBASE_SERVICE_ACCOUNT_JSON={"type":"service_account",...}
 ```
 
-Firebase Admin SDK service account: Firebase Console → Project settings → Service accounts → Generate new private key.
+ID token verification validates RS256 signatures directly against Google's public JWKs (`securetoken@system.gserviceaccount.com`), so `FIREBASE_PROJECT_ID` is sufficient for sign-in without downloading a private service-account key.
 
 ## 4. How it works
 

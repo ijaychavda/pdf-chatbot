@@ -613,6 +613,7 @@ def providers(db: Session = Depends(get_db)) -> dict[str, Any]:
         demo = demo_user is not None
     return {
         "google": bool(settings.oauth_google_client_id),
+        "firebase": settings.firebase_configured,
         "apple": bool(settings.oauth_apple_client_id),
         "demo": demo,
     }

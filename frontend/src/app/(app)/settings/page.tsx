@@ -347,8 +347,8 @@ export default function SettingsPage() {
                   <p className="text-[14.5px] font-semibold">Google Account</p>
                   <p className="text-[12px] text-[var(--text-tertiary)]">{user?.email}</p>
                 </div>
-                <span className={system?.google_oauth_configured ? "rounded-full bg-[var(--success-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--success)]" : "rounded-full bg-[var(--warning-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--warning)]"}>
-                  {system?.google_oauth_configured ? "Connected" : "Setup Pending"}
+                <span className={system?.google_oauth_configured || system?.firebase_auth_configured ? "rounded-full bg-[var(--success-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--success)]" : "rounded-full bg-[var(--warning-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--warning)]"}>
+                  {system?.firebase_auth_configured ? "Firebase Ready" : system?.google_oauth_configured ? "Connected" : "Setup Pending"}
                 </span>
               </div>
               <div className="flex items-center justify-between px-4 py-3.5 text-[14px]">
