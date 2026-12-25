@@ -22,8 +22,6 @@ import {
 } from "@/lib/permissions";
 import { cn, formatBytes, getInitials } from "@/lib/utils";
 
-const AVATAR_BG = ["#5856D6", "#007AFF", "#FF3B30", "#34C759", "#FF9500"];
-
 export default function AdminUsersPage() {
   const { toast } = useToast();
   const { user, refreshUser } = useAuth();
@@ -205,7 +203,6 @@ export default function AdminUsersPage() {
         </p>
       ) : null}
 
-      {/* Filter Bar (EXACT Canva Deck 2 Slide 2) */}
       <div className="flex flex-wrap items-center gap-2.5">
         <div className="relative flex-1 min-w-[200px] max-w-xs">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-tertiary)]" />
@@ -252,7 +249,7 @@ export default function AdminUsersPage() {
             </tr>
           </thead>
           <tbody className="divide-y divide-[var(--separator)] text-[13.5px]">
-            {users.map((u, idx) => {
+            {users.map((u) => {
               const pct = Math.min(100, Math.round((u.storage_used_b / Math.max(1, u.storage_quota_b)) * 100));
               const manageable = canManageTargetUser(actorRole, user?.id, { id: u.id, role: u.role });
               const isSelf = u.id === user?.id;
@@ -260,10 +257,7 @@ export default function AdminUsersPage() {
                 <tr key={u.id} className="hover:bg-[var(--bg-secondary)]/45">
                   <td className="px-4 py-3.5">
                     <div className="flex items-center gap-3">
-                      <div
-                        className="flex h-8.5 w-8.5 shrink-0 items-center justify-center rounded-full text-[11.5px] font-bold text-white"
-                        style={{ backgroundColor: AVATAR_BG[idx % AVATAR_BG.length] }}
-                      >
+                      <div className="flex h-8.5 w-8.5 shrink-0 items-center justify-center rounded-full bg-[var(--bg-secondary)] text-[11.5px] font-semibold text-[var(--text-primary)]">
                         {getInitials(u.full_name)}
                       </div>
                       <div className="min-w-0">
@@ -361,7 +355,7 @@ export default function AdminUsersPage() {
             <label className="mb-1 block text-[12.5px] font-semibold text-[var(--text-secondary)]">
               Storage Quota: {quotaMb} MB
             </label>
-            <input type="range" min={100} max={2000} step={50} value={quotaMb} onChange={(e) => setQuotaMb(Number(e.target.value))} className="w-full accent-[#007AFF]" />
+            <input type="range" min={100} max={2000} step={50} value={quotaMb} onChange={(e) => setQuotaMb(Number(e.target.value))} className="w-full accent-[var(--accent)]" />
           </div>
           <button type="submit" className="ios-btn-primary w-full rounded-full py-2.5 text-[14.5px]">Save Changes</button>
         </form>

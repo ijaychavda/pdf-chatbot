@@ -96,13 +96,11 @@ Upload PDF -> parse/chunk -> embed chunks (NIM embeddings) -> vector DB (SQLite 
   -> NIM chat completion (streamed SSE, grounded prompt) -> cited response
 ```
 
-### Redis for speed and reliability
+### Redis (optional)
 
-Redis is optional but recommended for production or multiple API workers. The project uses it for:
+Redis is optional locally and recommended for production or multiple API workers. With `REDIS_URL` set, `INGESTION_MODE=redis` puts indexing jobs on `pdfchat:ingestion:queue`. Jobs are persisted in the database, and interrupted documents are re-queued on startup. If Redis is unreachable, the API falls back to its thread pool.
 
-- **Ingestion queue**: `INGESTION_MODE=redis` with `REDIS_URL` distributes indexing jobs via `pdfchat:ingestion:queue`; jobs are persisted and interrupted documents are re-queued on startup. Falls back to the thread pool automatically if Redis is unreachable.
-- **Shared rate limiting**: sliding-window limits work across all API workers when `REDIS_URL` is set.
-- **Provider query-embedding cache**: NIM embedding responses are cached in Redis (`pdfchat:embed:query:...`, 7-day TTL) keyed by model spec + query hash, so repeated queries across workers skip provider calls. The in-process LRU still works if Redis is down.
+When `REDIS_URL` is configured, Redis also backs the shared sliding-window rate limiter and a 7-day cache for provider query embeddings (`pdfchat:embed:query:...`), keyed by model spec and query hash. The in-process LRU cache still works when Redis is down.
 
 Local enablement:
 

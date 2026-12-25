@@ -224,11 +224,10 @@ export default function SettingsPage() {
           Profile &amp; Settings
         </h1>
         <p className="mt-0.5 text-[14px] text-[var(--text-secondary)]">
-          Native grouped settings, active devices, and RAG study preferences.
+          Account, devices, and study preferences.
         </p>
       </div>
 
-      {/* Exact Canva Deck 2 Slide 4 2-Column Layout */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         {/* Left Column */}
         <div className="lg:col-span-6 space-y-5">
@@ -236,7 +235,7 @@ export default function SettingsPage() {
             <button
               type="button"
               onClick={() => setAvatarOpen(true)}
-              className="relative flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-full bg-gradient-to-br from-[#0A84FF] to-[#5E5CE6] text-[22px] font-semibold text-white shadow-[0_8px_22px_rgba(0,113,227,0.28)] transition hover:scale-[1.03]"
+              className="relative flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[var(--accent)] text-[22px] font-semibold text-white transition hover:opacity-90"
               aria-label="Change avatar"
             >
               {user ? getInitials(user.full_name) : "U"}
@@ -294,7 +293,7 @@ export default function SettingsPage() {
 
           <section className="space-y-2">
             <p className="px-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-tertiary)]">
-              AI &amp; RAG Study Preferences
+              Study preferences
             </p>
             <div className="ios-card overflow-hidden divide-y divide-[var(--separator)]">
               <div className="flex items-center justify-between gap-4 px-4 py-3.5">

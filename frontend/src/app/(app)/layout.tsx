@@ -22,7 +22,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         <Loader
           size="md"
           title="Opening your workspace"
-          subtitle="Restoring your library, chats, and study tools"
+          subtitle="Loading your library"
         />
       </div>
     );

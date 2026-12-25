@@ -19,9 +19,10 @@ import {
   Pencil,
   Pin,
   Plus,
+  MessageSquareText,
   Quote,
   Share2,
-  Sparkles,
+  Star,
   Square,
   Trash2,
   X,
@@ -454,7 +455,7 @@ export default function ChatWorkspacePage() {
             className="flex h-8.5 w-8.5 items-center justify-center rounded-full bg-[var(--bg-secondary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             title="Share chat"
           >
-            <Sparkles className="h-3.5 w-3.5" />
+            <Share2 className="h-3.5 w-3.5" />
           </button>
           <button
             onClick={() => setExportOpen(true)}
@@ -536,7 +537,7 @@ export default function ChatWorkspacePage() {
           <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-[var(--separator)] bg-[var(--bg-surface)]/70 px-3.5 py-2">
             {conv.scope_mode === "all" ? (
               <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--accent-soft)] px-3 py-1 text-[12px] font-semibold text-[var(--accent)]">
-                <Sparkles className="h-3 w-3" />
+                <FileText className="h-3 w-3" />
                 All Library ({allDocs.length} PDFs)
               </span>
             ) : (
@@ -582,12 +583,12 @@ export default function ChatWorkspacePage() {
             {conv.messages.length === 0 && !streaming && (
               <div className="mx-auto max-w-md pt-6 text-center space-y-4">
                 <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)]">
-                  <Sparkles className="h-6 w-6" />
+                  <MessageSquareText className="h-6 w-6" />
                 </div>
                 <div>
-                  <h2 className="text-[18px] font-bold tracking-tight">Ask anything about your PDFs</h2>
+                  <h2 className="text-[18px] font-bold tracking-tight">Ask about your PDFs</h2>
                   <p className="mt-1 text-[13.5px] text-[var(--text-secondary)]">
-                    Answers include clickable inline citations that jump straight to the source page.
+                    Answers link to the source page.
                   </p>
                 </div>
                 <div className="flex flex-wrap justify-center gap-2">
@@ -614,7 +615,7 @@ export default function ChatWorkspacePage() {
                 className={cn("flex", msg.role === "user" ? "justify-end" : "justify-start")}
               >
                 {msg.role === "user" ? (
-                  <div className="max-w-[82%] rounded-[20px] rounded-br-[6px] bg-[var(--accent)] px-4 py-2.5 text-[14.5px] leading-relaxed text-white shadow-[0_3px_12px_rgba(0,122,255,0.22)]">
+                  <div className="max-w-[82%] rounded-[20px] rounded-br-[6px] bg-[var(--accent)] px-4 py-2.5 text-[14.5px] leading-relaxed text-white">
                     {msg.content}
                   </div>
                 ) : (
@@ -708,7 +709,7 @@ export default function ChatWorkspacePage() {
                         )}
                         aria-label="Rate answer"
                       >
-                        <Sparkles className="h-3.5 w-3.5" />
+                        <Star className="h-3.5 w-3.5" />
                         {msg.feedback != null ? "Rated" : "Rate"}
                       </button>
                       {copiedId === msg.id && (
@@ -718,7 +719,7 @@ export default function ChatWorkspacePage() {
                       )}
                       {msg.latency_ms != null && (
                         <span className="ml-auto tabular-nums text-[11px]">
-                          {msg.model_name === "local-hybrid-rag" ? "Hybrid RAG" : msg.model_name} · {msg.latency_ms}ms
+                          {msg.model_name === "local-hybrid-rag" ? "Local" : msg.model_name} · {msg.latency_ms}ms
                         </span>
                       )}
                     </div>
@@ -754,7 +755,7 @@ export default function ChatWorkspacePage() {
                 ) : (
                   <div className="flex items-center gap-2 text-[13px] text-[var(--text-secondary)]">
                     <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
-                    Searching PDFs with Hybrid RAG...
+                    Searching PDFs...
                   </div>
                 )}
               </div>
@@ -892,7 +893,7 @@ export default function ChatWorkspacePage() {
         open={!!ratingMsgId}
         onClose={() => setRatingMsgId(null)}
         title="Rate this answer"
-        subtitle="Your feedback helps tune retrieval and answer quality."
+        subtitle="Helps improve future answers."
         maxWidth="max-w-xl"
       >
         {ratingMsgId && (

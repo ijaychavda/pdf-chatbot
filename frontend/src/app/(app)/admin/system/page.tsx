@@ -10,7 +10,7 @@ const STATUS_BADGE: Record<string, string> = {
   indexed: "bg-[var(--success-soft)] text-[var(--success)]",
   success: "bg-[var(--success-soft)] text-[var(--success)]",
   blocked: "bg-[var(--danger-soft)] text-[var(--danger)]",
-  updated: "bg-[var(--indigo-soft)] text-[var(--indigo)]",
+  updated: "bg-[var(--accent-soft)] text-[var(--accent)]",
   revoked: "bg-[var(--warning-soft)] text-[var(--warning)]",
 };
 
@@ -108,7 +108,6 @@ export default function AdminSystemPage() {
         </p>
       </div>
 
-      {/* Exact Canva Deck 2 Slide 3 2-Column Layout */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         {/* Left Column */}
         <div className="lg:col-span-6 space-y-5">
@@ -262,21 +261,21 @@ export default function AdminSystemPage() {
                   <span>Max file size</span>
                   <span className="text-[var(--accent)] tabular-nums">{maxMb} MB</span>
                 </div>
-                <input type="range" min={10} max={200} step={10} value={maxMb} onChange={(e) => setMaxMb(Number(e.target.value))} className="mt-2 w-full accent-[#007AFF]" />
+                <input type="range" min={10} max={200} step={10} value={maxMb} onChange={(e) => setMaxMb(Number(e.target.value))} className="mt-2 w-full accent-[var(--accent)]" />
               </div>
               <div>
                 <div className="flex justify-between text-[13.5px] font-semibold">
                   <span>Max pages per PDF</span>
                   <span className="text-[var(--accent)] tabular-nums">{maxPages} pages</span>
                 </div>
-                <input type="range" min={50} max={1000} step={50} value={maxPages} onChange={(e) => setMaxPages(Number(e.target.value))} className="mt-2 w-full accent-[#007AFF]" />
+                <input type="range" min={50} max={1000} step={50} value={maxPages} onChange={(e) => setMaxPages(Number(e.target.value))} className="mt-2 w-full accent-[var(--accent)]" />
               </div>
               <div>
                 <div className="flex justify-between text-[13.5px] font-semibold">
                   <span>Storage per user</span>
                   <span className="text-[var(--accent)] tabular-nums">{quotaMb} MB</span>
                 </div>
-                <input type="range" min={100} max={2000} step={50} value={quotaMb} onChange={(e) => setQuotaMb(Number(e.target.value))} className="mt-2 w-full accent-[#007AFF]" />
+                <input type="range" min={100} max={2000} step={50} value={quotaMb} onChange={(e) => setQuotaMb(Number(e.target.value))} className="mt-2 w-full accent-[var(--accent)]" />
               </div>
               <button onClick={() => handleSave()} className="ios-btn-primary rounded-full px-4 py-1.5 text-[12.5px]">
                 Save Limits

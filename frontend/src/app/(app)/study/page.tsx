@@ -18,8 +18,8 @@ export default function StudyPage() {
   return (
     <div className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-7 lg:px-8 space-y-5">
       <div>
-        <h1 className="apple-title text-[34px] sm:text-[44px]">Study Analytics</h1>
-        <p className="mt-0.5 text-[14px] text-[var(--text-secondary)]">Quiz trends, topic mastery, and your study streak.</p>
+        <h1 className="apple-title text-[34px] sm:text-[44px]">Study</h1>
+        <p className="mt-0.5 text-[14px] text-[var(--text-secondary)]">Quiz scores and topics.</p>
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div className="ios-card p-5">
@@ -36,7 +36,7 @@ export default function StudyPage() {
         </div>
       </div>
       {attempts.length === 0 ? (
-        <EmptyState icon={<TrendingUp className="h-6 w-6" />} title="No quiz data yet" description="Complete a quiz to unlock score trends and topic mastery." />
+        <EmptyState icon={<TrendingUp className="h-6 w-6" />} title="No quiz data yet" description="Complete a quiz to see scores and topics." />
       ) : (
         <div className="ios-card overflow-hidden divide-y divide-[var(--separator)]">
           {attempts.map((item, idx) => (

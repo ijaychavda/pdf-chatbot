@@ -54,12 +54,11 @@ export default function DashboardPage() {
       {/* Large Title Header */}
       <div className="flex flex-wrap items-end justify-between gap-5 pt-2">
         <div>
-          <p className="apple-eyebrow">Your library</p>
-          <h1 className="apple-title mt-2 text-[38px] sm:text-[54px]">
+          <h1 className="apple-title text-[38px] sm:text-[54px]">
             {getGreeting()}, {firstName}
           </h1>
           <p className="mt-2 max-w-lg text-[15px] text-[var(--text-secondary)]">
-            Here&apos;s what&apos;s ready in your library today.
+            Your library at a glance.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -80,7 +79,6 @@ export default function DashboardPage() {
         compact
       />
 
-      {/* 4 Crisp Apple KPI Cards (exact Canva Deck 1 Slide 3 metrics!) */}
       {loading ? (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           {[1, 2, 3, 4].map((i) => <SkeletonCard key={i} />)}
@@ -129,7 +127,6 @@ export default function DashboardPage() {
         </div>
       )}
 
-      {/* 2-Column Main Split: Recent PDFs (left) + Recent Chats (right) — exact Canva Deck 1 Slide 3! */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         {/* Recent PDFs */}
         <section className="lg:col-span-7 space-y-3">
@@ -143,7 +140,7 @@ export default function DashboardPage() {
             <EmptyState
               icon={<FileText className="h-6 w-6" />}
               title="No PDFs uploaded"
-              description="Upload PDFs above to index text, extract Q&As, and start RAG chats."
+              description="Upload a PDF to start chatting."
             />
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">

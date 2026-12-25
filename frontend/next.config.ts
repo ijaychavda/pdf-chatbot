@@ -5,6 +5,7 @@ const apiOrigin =
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
+  devIndicators: false,
   images: {
     unoptimized: true,
   },

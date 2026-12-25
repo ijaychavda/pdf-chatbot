@@ -1,6 +1,6 @@
 # Project skills & MCP setup
 
-This repository ships project-scoped OpenCode configuration.
+This repository includes project-level OpenCode configuration.
 
 ## Files
 

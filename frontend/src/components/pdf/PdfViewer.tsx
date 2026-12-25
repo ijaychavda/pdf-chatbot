@@ -9,7 +9,7 @@ import {
   ChevronRight,
   Download,
   FileText,
-  Sparkles,
+  Quote,
   X,
   ZoomIn,
   ZoomOut,
@@ -279,7 +279,7 @@ export function PdfViewer({
       {/* Cited Snippet Highlight Banner */}
       {highlightSnippet && (
         <div className="mx-3 mt-2.5 flex items-start gap-2 rounded-2xl bg-[var(--accent-soft)] border border-[var(--accent)]/25 px-3.5 py-2.5 text-[12px] shrink-0">
-          <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+          <Quote className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
           <div className="min-w-0 flex-1">
             <p className="font-semibold text-[var(--accent)]">
               Cited passage · {activeDoc?.title} (p.{currentPage})

@@ -2,7 +2,7 @@
 
 import React, { Suspense, useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { BrainCircuit, CheckCircle2, Clock, Loader2, RotateCcw, Sparkles } from "lucide-react";
+import { CheckCircle2, Clock, ListChecks, Loader2, Plus, RotateCcw } from "lucide-react";
 import { useToast } from "@/components/providers";
 import { SegmentedControl } from "@/components/ui/primitives";
 import {
@@ -212,10 +212,10 @@ function QuizInner() {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="apple-title text-[34px] sm:text-[44px]">
-            Interactive Quiz &amp; Results
+            Quiz
           </h1>
           <p className="mt-0.5 text-[14px] text-[var(--text-secondary)]">
-            Grounded MCQs &amp; True/False questions with instant PDF page citations and score breakdown.
+            Multiple choice and true/false questions with page references.
           </p>
         </div>
       </div>
@@ -250,18 +250,17 @@ function QuizInner() {
           onClick={handleGenerate}
           className="ios-btn-primary ml-auto inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-[13px]"
         >
-          {creating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+          {creating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
           New Quiz
         </button>
       </div>
 
-      {/* Exact Canva Deck 1 Slide 7 Split Layout: Live Quiz (Left) | Quiz Results Ring (Right) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         {/* Live Quiz Card */}
         <div className="lg:col-span-6 ios-card p-6 flex flex-col justify-between space-y-5">
           {!currentQ || !activeQuiz ? (
             <div className="py-16 text-center space-y-2">
-              <BrainCircuit className="mx-auto h-10 w-10 text-[var(--accent)]" />
+              <ListChecks className="mx-auto h-10 w-10 text-[var(--accent)]" />
               <p className="font-semibold">Click New Quiz to start practicing</p>
             </div>
           ) : (
@@ -319,7 +318,7 @@ function QuizInner() {
                           className={cn(
                             "flex w-full items-center gap-3 rounded-2xl px-4 py-3 text-left text-[13.5px] font-medium transition border",
                             selected
-                              ? "bg-[var(--accent)] text-white border-transparent shadow-[0_4px_12px_rgba(0,122,255,0.25)]"
+                              ? "bg-[var(--accent)] text-white border-transparent"
                               : "bg-[var(--bg-secondary)] text-[var(--text-primary)] border-transparent hover:border-[var(--accent)]/40",
                           )}
                         >
@@ -388,7 +387,6 @@ function QuizInner() {
           )}
         </div>
 
-        {/* Quiz Results Card (EXACT Canva Deck 1 Slide 7 Right Pane!) */}
         <div className="lg:col-span-6 ios-card p-6 flex flex-col justify-between space-y-5">
           {!latestAttempt ? (
             <div className="py-16 text-center space-y-2">

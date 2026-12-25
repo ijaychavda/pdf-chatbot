@@ -119,14 +119,13 @@ export default function HistoryPage() {
     <div className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-7 lg:px-8 space-y-5">
       <div>
         <h1 className="apple-title text-[34px] sm:text-[44px]">
-          Unified History &amp; Saved
+          History
         </h1>
         <p className="mt-0.5 text-[14px] text-[var(--text-secondary)]">
-          Every RAG chat thread, generated All-Q&amp;A bank, and quiz attempt in one place.
+          Chats, Q&amp;A banks, and quiz attempts.
         </p>
       </div>
 
-      {/* Exact Canva Deck 1 Slide 8 Centered Segmented Control */}
       <div className="flex justify-center">
         <SegmentedControl
           className="w-full max-w-md"

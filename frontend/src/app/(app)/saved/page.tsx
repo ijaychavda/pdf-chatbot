@@ -64,10 +64,10 @@ export default function SavedPage() {
     <div className="mx-auto w-full max-w-4xl px-4 py-6 sm:px-6 lg:px-8 space-y-5">
       <div>
         <h1 className="apple-title text-[34px] sm:text-[44px]">
-          Saved Insights
+          Saved
         </h1>
         <p className="mt-0.5 text-[13.5px] text-[var(--text-secondary)]">
-          Bookmarked RAG answers with original PDF citations intact.
+          Bookmarked answers and their sources.
         </p>
       </div>
 
@@ -87,7 +87,7 @@ export default function SavedPage() {
         <EmptyState
           icon={<Bookmark className="h-6 w-6" />}
           title="No saved answers yet"
-          description="Tap the Save icon on any assistant answer inside a chat to bookmark key findings here."
+          description="Save an answer from a chat to find it here."
         />
       ) : (
         <div className="space-y-4">

@@ -167,7 +167,7 @@ function LoginFormInner() {
 
   return (
     <>
-      <AuthShell title="Sign in" subtitle="Welcome back.">
+      <AuthShell subtitle="Sign in">
         <div className="space-y-2.5">
           <button
             type="button"
@@ -193,7 +193,7 @@ function LoginFormInner() {
           <button
             type="button"
             onClick={() => toast("Apple Sign-In requires an Apple Developer Service ID in .env", "info")}
-            className="flex w-full items-center justify-center gap-2.5 rounded-2xl bg-[#1d1d1f] px-4 py-3 text-[14px] font-medium text-white transition hover:opacity-90 active:scale-[0.985] dark:bg-white dark:text-black"
+            className="flex w-full items-center justify-center gap-2.5 rounded-2xl bg-[var(--text-primary)] px-4 py-3 text-[14px] font-medium text-[var(--bg-surface)] transition hover:opacity-90 active:scale-[0.985]"
           >
             <AppleLogo />
             <span>Continue with Apple</span>
