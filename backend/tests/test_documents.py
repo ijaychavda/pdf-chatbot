@@ -246,6 +246,60 @@ def test_scanned_pdf_without_ocr_fails_gracefully(client):
         assert doc["status"] == "ready" and doc["chunk_count"] >= 1
 
 
+def test_ocr_availability_requires_usable_engine_or_vision_provider(monkeypatch):
+    from app.core.config import get_settings
+    from app.services import pdf_parser
+
+    settings = get_settings()
+    monkeypatch.setattr(pdf_parser, "_tesseract_available", lambda: False)
+    monkeypatch.setattr(settings, "ocr_model", "")
+    assert pdf_parser.ocr_available() is False
+    assert new_client().get("/api/v1/health").json()["ocr_enabled"] is False
+
+    # A tesseract binary alone (without pytesseract) is not reported as ready.
+    monkeypatch.setattr(pdf_parser.shutil, "which", lambda name: "/usr/bin/tesseract")
+    assert pdf_parser.ocr_available() is False
+
+    monkeypatch.setattr(settings, "ocr_model", "vision-ocr-model")
+    monkeypatch.setattr(settings, "ocr_base_url", "https://ocr.example.com/v1")
+    monkeypatch.setattr(settings, "ocr_api_key", "test-key")
+    assert pdf_parser.ocr_available() is True
+    assert new_client().get("/api/v1/health").json()["ocr_enabled"] is True
+
+
+def test_table_extraction_skips_pages_without_drawings_and_keeps_ruled_tables():
+    from app.services.pdf_parser import _extract_page_tables
+
+    def make_page(bordered: bool):
+        pdf = fitz.open()
+        page = pdf.new_page()
+        rows = [["Name", "Value"], ["Alpha", "10"], ["Beta", "20"]]
+        x0, y0, cw, ch = 50, 50, 120, 24
+        for r, row in enumerate(rows):
+            for c, text in enumerate(row):
+                page.insert_text((x0 + c * cw + 4, y0 + r * ch + 16), text, fontsize=11)
+        if bordered:
+            for r in range(4):
+                page.draw_line((x0, y0 + r * ch), (x0 + 2 * cw, y0 + r * ch))
+            for c in range(3):
+                page.draw_line((x0 + c * cw, y0), (x0 + c * cw, y0 + 3 * ch))
+        return pdf, page
+
+    plain_pdf, plain_page = make_page(False)
+    try:
+        assert _extract_page_tables(plain_page) == []
+    finally:
+        plain_pdf.close()
+
+    ruled_pdf, ruled_page = make_page(True)
+    try:
+        tables = _extract_page_tables(ruled_page)
+        assert len(tables) == 1
+        assert "Alpha" in tables[0][0] and "|" in tables[0][0]
+    finally:
+        ruled_pdf.close()
+
+
 def test_upload_limits_and_anonymous_access(client):
     register(client)
     too_many = [("files", (f"f{i}.pdf", SMALL, "application/pdf")) for i in range(11)]

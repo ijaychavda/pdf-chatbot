@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hmac
 import logging
-import shutil
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
@@ -43,6 +42,7 @@ from app.core.middleware import RuntimeConfigMiddleware, SecurityMiddleware
 from app.core.observability import JsonFormatter, ObservabilityMiddleware, render_prometheus
 from app.core.storage import get_storage
 from app.services.ingestion import ingestion_manager
+from app.services.pdf_parser import ocr_available
 
 logger = logging.getLogger("app")
 
@@ -193,7 +193,7 @@ def create_app() -> FastAPI:
             "llm_model": current.llm_model if current.llm_enabled else None,
             "embedding_mode": current.embedding_mode,
             "embedding_model": embedding_model,
-            "ocr_enabled": bool(shutil.which("tesseract") or current.ocr_provider_enabled),
+            "ocr_enabled": ocr_available(),
             "demo_enabled": not current.is_production,
         }
 

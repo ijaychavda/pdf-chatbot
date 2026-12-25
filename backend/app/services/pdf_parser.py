@@ -173,6 +173,10 @@ def _table_to_markdown(rows: list[list[str | None]]) -> str:
 def _extract_page_tables(page) -> list[tuple[str, list[float]]]:
     tables_out: list[tuple[str, list[float]]] = []
     try:
+        # Default line-based detection only finds ruled tables; skip the
+        # expensive layout pass on pages that contain no vector drawings.
+        if not page.get_drawings():
+            return tables_out
         finder = page.find_tables()
         for table in getattr(finder, "tables", []):
             try:
@@ -221,6 +225,11 @@ def _tesseract_available() -> bool:
     except Exception:
         return False
     return shutil.which("tesseract") is not None
+
+
+def ocr_available() -> bool:
+    """True when scanned PDFs can actually be OCR'd by Tesseract or a configured vision model."""
+    return _tesseract_available() or get_settings().ocr_provider_enabled
 
 
 def _ocr_page(page) -> str:
@@ -348,9 +357,9 @@ def parse_pdf(
         ocr_pages = 0
         skipped: list[int] = []
         tesseract_ok = _tesseract_available()
-        ocr_available = tesseract_ok or settings.ocr_provider_enabled
+        ocr_ok = tesseract_ok or settings.ocr_provider_enabled
         if ocr_candidates:
-            if not ocr_available:
+            if not ocr_ok:
                 if significant_ocr_need:
                     raise PdfOcrRequired(
                         "This PDF appears to be scanned (image-only pages) and no OCR engine is configured. "
