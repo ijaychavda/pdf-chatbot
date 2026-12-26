@@ -19,8 +19,9 @@ from app.core.db import Base  # noqa: E402
 config = context.config
 target_metadata = Base.metadata
 
-if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+# Programmatic migrations (app startup, tests) inherit the app's logging setup.
+if config.config_file_name is not None and "database_url" not in config.attributes:
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 
 def get_url() -> str:

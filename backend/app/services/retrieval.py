@@ -6,7 +6,7 @@ import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
-from sqlalchemy import func, select
+from sqlalchemy import Float, func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -359,7 +359,7 @@ def retrieve(
     keyword: list[tuple[str, float]] = []
     if settings.is_postgres:
         if content_q_terms and query_vector is not None:
-            distance = DocumentChunk.embedding.cosine_distance(query_vector)
+            distance = DocumentChunk.embedding.op("<=>", return_type=Float)(query_vector)
             dense_stmt = (
                 select(DocumentChunk.id, (1 - distance).label("score"))
                 .join(Document, Document.id == DocumentChunk.document_id)
