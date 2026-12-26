@@ -16,11 +16,11 @@ branch_labels = None
 depends_on = None
 
 _USER_COLUMNS = (
-    ("role", sa.String(24), False, "user"),
-    ("status", sa.String(24), False, "active"),
+    ("role", sa.String(24), False, "'user'"),
+    ("status", sa.String(24), False, "'active'"),
     ("suspended_reason", sa.Text(), True, None),
     ("suspended_at", sa.DateTime(), True, None),
-    ("plan_tier", sa.String(24), False, "free"),
+    ("plan_tier", sa.String(24), False, "'free'"),
     ("daily_chat_limit", sa.Integer(), True, None),
     ("daily_quiz_limit", sa.Integer(), True, None),
     ("max_file_mb_override", sa.Integer(), True, None),

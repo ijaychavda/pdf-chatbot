@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import io
 from urllib.parse import parse_qs, urlparse
 
 from alembic import command
@@ -88,6 +89,41 @@ def test_migration_upgrade_from_empty_and_over_baseline(tmp_path, client):
     command.downgrade(cfg2, "base")
     assert not (BASELINE_TABLES & set(inspect(engine2).get_table_names()))
     engine2.dispose()
+
+
+def test_postgres_migration_quotes_string_defaults():
+    cfg = _cfg_for("postgresql+psycopg://user:pass@localhost/db")
+    cfg.output_buffer = io.StringIO()
+    command.upgrade(cfg, "0002_admin_core", sql=True)
+    sql = cfg.output_buffer.getvalue()
+    assert "DEFAULT 'user'" in sql
+    assert "DEFAULT 'active'" in sql
+    assert "DEFAULT 'free'" in sql
+    assert "DEFAULT active" not in sql
+
+
+def test_programmatic_migrations_preserve_app_logging(tmp_path):
+    import logging
+
+    from app.core.observability import JsonFormatter
+    from app.main import configure_logging
+
+    root = logging.getLogger()
+    saved_handlers = list(root.handlers)
+    saved_level = root.level
+    try:
+        configure_logging("INFO", json_logs=True)
+        cfg = _cfg_for(f"sqlite:///{(tmp_path / 'logging.db').as_posix()}")
+        command.upgrade(cfg, "head")
+        assert root.level == logging.INFO
+        assert any(isinstance(h.formatter, JsonFormatter) for h in root.handlers)
+        assert logging.getLogger("app.request").isEnabledFor(logging.INFO)
+    finally:
+        for handler in list(root.handlers):
+            root.removeHandler(handler)
+        for handler in saved_handlers:
+            root.addHandler(handler)
+        root.setLevel(saved_level)
 
 
 # --------------------------------------------------------------------------- OAuth PKCE / state

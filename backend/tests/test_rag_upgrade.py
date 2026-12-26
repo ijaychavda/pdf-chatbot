@@ -699,3 +699,40 @@ def test_retrieve_uses_wider_pool_for_reranker(client, monkeypatch):
     assert seen["count"] >= 3  # reranker sees a wider pool than top_n=2
     assert len(result.chunks) == 2
     assert all(c.rerank_score is not None for c in result.chunks)
+
+
+def test_postgres_retrieval_uses_pgvector_cosine_operator(monkeypatch):
+    from sqlalchemy.dialects import postgresql
+
+    from app.services import retrieval as retrieval_module
+
+    captured = []
+
+    class _Result:
+        def all(self):
+            return []
+
+    class _Db:
+        def execute(self, stmt):
+            captured.append(stmt)
+            return _Result()
+
+    class _Embedder:
+        model_id = "local-hash-v1"
+
+        def embed_query(self, text):
+            return [0.1, 0.2]
+
+    settings = SimpleNamespace(
+        is_postgres=True,
+        rerank_top_n=6,
+        dense_top_k=8,
+        keyword_top_k=8,
+    )
+    monkeypatch.setattr(retrieval_module, "get_settings", lambda: settings)
+    monkeypatch.setattr(retrieval_module, "get_embedder", lambda: _Embedder())
+
+    result = retrieve(_Db(), user_id="u1", query="Helios solar budget", document_ids=["d1"])
+    assert result.sufficient_evidence is False
+    dense_sql = str(captured[0].compile(dialect=postgresql.dialect()))
+    assert "<=>" in dense_sql
